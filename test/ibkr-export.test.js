@@ -46,8 +46,14 @@ test('échéance CSV = celle de la stratégie (cohérence stricte avec le reste 
 });
 
 test('monthlyExp8 (repli durée) : 3ᵉ vendredi mensuel le plus proche', () => {
-  assert.equal(DX.monthlyExp8({ expiry: '2026-08-21' }), '20260821');   // déjà un 3ᵉ vendredi
-  assert.equal(DX.monthlyExp8({ expiry: '2026-08-14' }), '20260821');   // weekly → mensuelle voisine
+  // Dates relatives à aujourd'hui : monthlyExp8 écarte les échéances passées, un test
+  // aux dates figées finit donc toujours par échouer.
+  const now = new Date(), d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 2, 1));
+  d.setUTCDate(15 + (5 - d.getUTCDay() + 7) % 7);               // 3ᵉ vendredi, dans deux mois
+  const iso = () => d.toISOString().slice(0, 10), exp8 = iso().replace(/-/g, '');
+  assert.equal(DX.monthlyExp8({ expiry: iso() }), exp8);         // déjà un 3ᵉ vendredi
+  d.setUTCDate(d.getUTCDate() - 7);
+  assert.equal(DX.monthlyExp8({ expiry: iso() }), exp8);         // weekly → mensuelle voisine
 });
 
 test('validation chaîne réelle : échéance COMMUNE unique + strikes réels (repli standard sinon)', () => {
