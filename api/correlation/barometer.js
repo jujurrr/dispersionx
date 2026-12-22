@@ -1,138 +1,64 @@
 // POST /api/correlation/barometer
-// Body: { tickers: string[], index: string }
-// Baromètre de corrélation IMPLICITE d'un indice : série ~2 ans de ρ_implicite
-// (méthode HV, cohérente entre passé et présent → percentile fiable) + valeur
-// actuelle, son RANG PERCENTILE historique et un verdict. C'est le signal
-// « la corrélation est-elle chère ? » que suit un trader de dispersion.
-// Prix historiques uniquement (Yahoo) — approximation assumée, pas d'options.
+// Body: { index: string }
+// « La corrélation de l'indice est-elle chère ? » : ρ implicite du jour (options cotées), son rang dans
+// son historique RÉEL depuis 2020, et la prime sur la corrélation réalisée. Les deux termes de la
+// prime, aujourd'hui comme dans le passé, sont mesurés de la même façon.
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
+import { fetchSeriesSmart } from '../_lib/market-data.js';
+import { kvCacheGet, kvCacheSet } from '../_lib/iv-cache.js';
+import { returnsGrid, averagePairCorrelation } from '../_lib/dispersion-math.js';
+import { indexAnchor, impliedCorrHistory, realizedBasket, REALIZED_WINDOW, percentileOf, correlationVerdict, mapLimit } from '../_lib/implied-corr.js';
 
-import { proxyEtf } from '../_lib/proxy-scale.js';
-import { ivBundle } from '../_lib/market-data.js';
-import { impliedCorrelation, vegaWeights, pearson } from '../_lib/dispersion-math.js';
-
-async function fetchSeries(symbol) {
-  const yh = symbol.replace(/\.([A-Z])$/, '-$1');
-  try {
-    const r = await fetch(
-      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yh)}?interval=1d&range=2y`,
-      { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(9000) }
-    );
-    if (!r.ok) return null;
-    const res = (await r.json())?.chart?.result?.[0];
-    if (!res) return null;
-    const ts = res.timestamp || [];
-    const closes = res.indicators?.quote?.[0]?.close || [];
-    const out = [];
-    for (let i = 0; i < closes.length; i++) if (closes[i] != null && isFinite(closes[i]) && closes[i] > 0) out.push({ t: ts[i], c: closes[i] });
-    return out.length >= 60 ? out : null;
-  } catch { return null; }
-}
-function logRets(s) { const r = []; for (let i = 1; i < s.length; i++) r.push(Math.log(s[i].c / s[i - 1].c)); return r; }
-// pearson : corrélation réalisée canonique (importée de dispersion-math.js).
-function hvAnnual(rets) {
-  if (!rets || rets.length < 3) return null;
-  const m = rets.reduce((a, b) => a + b, 0) / rets.length;
-  const v = rets.reduce((a, b) => a + (b - m) ** 2, 0) / (rets.length - 1);
-  return Math.sqrt(v * 252);
-}
-// ρ implicite : formule CBOE canonique (impliedCorrelation) sur les HV des
-// composants — remplace l'ancien raccourci (σ_indice/σ̄_comp)².
+const r3 = x => Number(x.toFixed(3)), pts = x => Number((x * 100).toFixed(1));
 
 export default async (req) => {
   if (!allow(req, { limit: 120, windowMs: 10000 })) return tooMany();
   let body = {};
   try { body = await req.json(); } catch {}
-  const tickers = (body.tickers || []).map(s => String(s).toUpperCase()).slice(0, 25);
-  const index = (body.index || 'SPX').toUpperCase();
-  if (tickers.length < 2) return Response.json({ error: 'need_2_tickers' }, { status: 400 });
+  const index = String(body.index || 'SPX').toUpperCase();
 
-  const idxEtf = proxyEtf(index);
-  const fetched = await Promise.allSettled([...tickers.map(fetchSeries), fetchSeries(idxEtf)]);
-  const compSeries = {}, skipped = [];
-  tickers.forEach((t, i) => {
-    const s = fetched[i].status === 'fulfilled' ? fetched[i].value : null;
-    if (s) compSeries[t] = s; else skipped.push(t);
-  });
-  const idxSeries = fetched[tickers.length].status === 'fulfilled' ? fetched[tickers.length].value : null;
-  const valid = Object.keys(compSeries);
-  if (valid.length < 2 || !idxSeries) return Response.json({ error: 'no_history' }, { status: 502 });
+  const hist = await impliedCorrHistory(index);
+  if (!hist) return Response.json({ index, unavailable: true, reason: 'no_listed_options' });
+  const cached = await kvCacheGet('BARO:' + index, 15 * 60000);
+  if (cached) return Response.json({ ...cached, cached: true });
 
-  const compRets = valid.map(t => logRets(compSeries[t]));
-  const idxRets = logRets(idxSeries);
-  const minLen = Math.min(idxRets.length, ...compRets.map(a => a.length));
-  if (minLen < 120) return Response.json({ error: 'insufficient_history' }, { status: 502 });
-  const comp = compRets.map(a => a.slice(-minLen));
-  const idx = idxRets.slice(-minLen);
-  const idxDates = idxSeries.map(x => x.t).slice(-(minLen + 1)).slice(1);
+  const names = realizedBasket(index);
+  const [anchor, series] = await Promise.all([
+    indexAnchor(index).catch(() => null),
+    mapLimit(names, 10, t => fetchSeriesSmart(t, 1300).catch(() => null)),
+  ]);
+  const ok = series.filter(Boolean);
+  if (anchor?.rho_impl == null) return Response.json({ error: 'no_implied' }, { status: 502 });
+  if (ok.length < names.length / 2) return Response.json({ error: 'no_price_data' }, { status: 502 });
 
-  const LB = 21;              // fenêtre glissante de vol/corrélation (trailing)
-  const STEP = 3;            // ~1 point tous les 3 jours de bourse
-  const series = [];
-  for (let t = LB; t <= minLen; t += STEP) {
-    const sigIdx = (hvAnnual(idx.slice(t - LB, t)) || 0) * 1.30;
-    const hvs = comp.map(a => hvAnnual(a.slice(t - LB, t))).filter(v => v != null);
-    // σ composants ≈ HV × 1.08 (proxy implicite, cohérent avec σ_indice = HV×1.30).
-    const impl = impliedCorrelation(sigIdx, hvs.map(s => ({ w: 1, sigma: s * 1.08 })));   // formule CBOE canonique
-    let rsum = 0, rcnt = 0;
-    for (let i = 0; i < comp.length; i++) for (let j = i + 1; j < comp.length; j++) {
-      const c = pearson(comp[i].slice(t - LB, t), comp[j].slice(t - LB, t));
-      if (c !== null) { rsum += c; rcnt++; }
-    }
-    const real = rcnt ? rsum / rcnt : null;
-    if (impl == null || real == null) continue;
-    const d = idxDates[t - 1] ? new Date(idxDates[t - 1] * 1000).toISOString().slice(0, 10) : null;
-    series.push({ date: d, impl: Number(impl.toFixed(3)), real: Number(real.toFixed(3)) });
+  const grid = returnsGrid(ok), last = grid.dates.length - 1;
+  const realAt = (t) => t >= REALIZED_WINDOW ? averagePairCorrelation(grid, t - REALIZED_WINDOW + 1, t) : null;
+  const real = realAt(last);
+  if (real == null) return Response.json({ error: 'no_price_data' }, { status: 502 });
+
+  // Prime passée : ρ implicite du jour J − ρ réalisée des 60 séances finissant à J.
+  const points = [];
+  let t = 0;
+  for (const h of hist) {
+    while (t < last && grid.dates[t + 1] <= h.d) t++;
+    const r = grid.dates[t] <= h.d ? realAt(t) : null;
+    if (r != null) points.push({ date: h.d, impl: h.rho, real: r3(r) });
   }
-  if (series.length < 10) return Response.json({ error: 'no_series' }, { status: 502 });
-
-  const cur = series[series.length - 1];
-  const implVals = series.map(s => s.impl);
-  const below = implVals.filter(v => v <= cur.impl).length;
-  const percentile = Math.round((below / implVals.length) * 100);
-  const prime = Number(((cur.impl - cur.real) * 100).toFixed(1));
-
-  // ── Valeur ACTUELLE en IV RÉELLE (options cotées) : ρ_impl option-implied du
-  //    panier (formule CBOE, vega-pondérée), cohérente avec le score/finder/lab.
-  //    Le PERCENTILE, lui, reste calculé sur la série HV 2 ans (pas d'historique
-  //    d'options) — méthode cohérente pour un rang fiable. Fail-safe : null. ──
-  let implIv = null, primeIv = null, implIvSrc = 'hv_proxy';
-  try {
-    const bundles = await Promise.all([
-      ivBundle(index, 30).catch(() => null),
-      ...valid.map(t => ivBundle(t, 30).catch(() => null)),
-    ]);
-    const sI = bundles[0]?.iv > 0 ? bundles[0].iv / 100 : null;
-    const names = valid.map((t, i) => ({
-      ticker: t, w: 1,
-      sigma: bundles[i + 1]?.iv > 0 ? bundles[i + 1].iv / 100 : null,
-      vega: bundles[i + 1]?.greeks?.vega ?? null,
-    })).filter(n => n.sigma > 0);
-    if (sI && names.length >= 2) {
-      const vw = vegaWeights(names);
-      const r = impliedCorrelation(sI, vw || names);
-      if (r != null) {
-        implIv = Number(r.toFixed(3));
-        primeIv = Number(((implIv - cur.real) * 100).toFixed(1));
-        implIvSrc = vw ? 'cboe_vega' : 'cboe_notional';
-      }
-    }
-  } catch {}
-
-  // Rang percentile élevé = corrélation implicite historiquement chère → une
-  // dispersion (short corrélation) est attractive.
-  let verdict, tone;
-  if (percentile >= 70) { verdict = 'Corrélation chère — dispersion attractive'; tone = 'pos'; }
-  else if (percentile >= 40) { verdict = 'Corrélation dans la normale'; tone = 'warn'; }
-  else { verdict = 'Corrélation basse — dispersion peu payante'; tone = 'neg'; }
-
-  return Response.json({
-    index, n_tickers: valid.length, skipped,
-    current: { impl: cur.impl, real: cur.real, prime, percentile, verdict, tone, impl_iv: implIv, prime_iv: primeIv, impl_source: implIvSrc },
-    series,
+  const impl = anchor.rho_impl, prime = pts(r3(impl) - r3(real));   // différence des deux chiffres AFFICHÉS
+  const percentile = percentileOf(impl, hist.map(h => h.rho));
+  const result = {
+    index, n_tickers: ok.length,
+    current: { impl: r3(impl), real: r3(real), prime, percentile,
+      prime_percentile: points.length >= 50 ? percentileOf(prime, points.map(p => pts(p.impl - p.real))) : null,
+      ...correlationVerdict({ percentile, prime }) },
+    // `gap` : aucun relevé entre la fin de l'historique et aujourd'hui → la courbe s'interrompt.
+    series: [...points, ...(Date.parse(grid.dates[last]) - Date.parse(hist.at(-1).d) > 21 * 86400000 ? [{ date: hist.at(-1).d, impl: null, real: null, gap: true }] : []),
+      { date: grid.dates[last], impl: r3(impl), real: r3(real) }],
+    history: { from: hist[0].d, to: hist.at(-1).d, n: hist.length, source: 'options' },
     updated: new Date().toISOString(),
-    approx: true,
-  });
+  };
+  kvCacheSet('BARO:' + index, result).catch(() => {});
+  return Response.json(result);
 };

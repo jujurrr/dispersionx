@@ -5,7 +5,7 @@
 //   • greek_drift  : delta net $ qui s'éloigne du neutre (snapshot-run)
 //   • pnl          : gain/perte notable vs prime engagée (snapshot-run)
 //   • subscription : abonnement Pro qui expire dans N jours (notifications/run)
-//   • correlation  : corrélation implicite attractive (alerts/run)
+//   • correlation  : corrélation implicite chère, prime positive (alerts/run)
 //
 // Chaque décision renvoie { kind, tone, title, body, ref } | null.
 //   tone ∈ 'pos' | 'neg' | 'warn' | 'info'  (couleur dans le fil Activité)
@@ -110,13 +110,13 @@ export function subscriptionRenewedNotif({ periodEnd } = {}) {
   };
 }
 
-// Corrélation attractive (au passage du seuil, edge-trigger côté alerts/run).
-export function correlationNotif({ index, percentile, verdict }) {
-  if (typeof percentile !== 'number') return null;
+// Corrélation chère au passage du seuil (edge-trigger côté alerts/run). Rien sans prime positive.
+export function correlationNotif({ index, percentile, prime, verdict }) {
+  if (typeof percentile !== 'number' || !(prime > 0)) return null;
   return {
     kind: 'correlation', tone: 'pos',
     title: `Corrélation ${index} au ${percentile}ᵉ percentile`,
-    body: `${verdict || 'Corrélation implicite élevée'} — une dispersion (long composants / short indice) est potentiellement attractive.`,
+    body: `${verdict || 'Corrélation implicite élevée'}. Elle dépasse de ${prime.toFixed(1)} points la corrélation réalisée.`,
     ref: `corr:${index}`,
   };
 }

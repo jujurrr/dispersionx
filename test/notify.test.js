@@ -70,7 +70,10 @@ test('subscriptionRenewedNotif : renouvellement, ref UNIQUE par période', () =>
 });
 
 test('correlationNotif : structure + ref par indice', () => {
-  const n = correlationNotif({ index: 'NDX', percentile: 84, verdict: 'Élevée' });
+  const n = correlationNotif({ index: 'NDX', percentile: 84, prime: 6.2, verdict: 'Élevée' });
   assert.ok(n && n.kind === 'correlation' && n.tone === 'pos' && n.ref === 'corr:NDX');
+  assert.match(n.body, /6\.2 points/);
   assert.equal(correlationNotif({ index: 'NDX' }), null);
+  // Corrélation chère mais qui se réalise encore plus haut : aucune opportunité à signaler.
+  assert.equal(correlationNotif({ index: 'NDX', percentile: 96, prime: -9 }), null);
 });

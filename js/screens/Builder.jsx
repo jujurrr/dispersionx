@@ -1,12 +1,13 @@
 /* ─── Sélection des composants (module-level pour conserver l'état de
    recherche/filtre entre les re-renders du Builder) ──────────────────── */
 function StepComposants({ components, index, selected, onToggle, onAdd, onSelectAll, onClearAll, onShowScore, mode }) {
-  const { ScoreBadge, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
+  const { BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
   const adv = mode === 'Avancé';
   // Colonnes triables (clé de tri ; num = tri numérique).
   const colDefs = adv
     ? [{ l: 'Ticker', k: 't' }, { l: 'Secteur', k: 'sec' }, { l: 'Poids ' + index, k: 'w' }, { l: 'IV', k: 'iv' }, { l: 'HV', k: 'hv' }, { l: 'ρ', k: 'rho' }, { l: 'Vega', k: 'vega' }, { l: 'Score', k: 'score' }, { l: '', k: null }]
     : [{ l: 'Ticker', k: 't' }, { l: 'Secteur', k: 'sec' }, { l: 'Poids ' + index, k: 'w' }, { l: 'IV / HV', k: 'iv' }, { l: 'ρ', k: 'rho' }, { l: 'Score', k: 'score' }, { l: '', k: null }];
+  const num = (v, d = 1, est) => (v == null ? '—' : (est ? '≈ ' : '') + v.toFixed(d));
   const [q, setQ] = React.useState('');
   const [onlySel, setOnlySel] = React.useState(false);
   const [sortKey, setSortKey] = React.useState(null);   // null = tri par défaut
@@ -30,11 +31,7 @@ function StepComposants({ components, index, selected, onToggle, onAdd, onSelect
       case 't':   return c.t || '';
       case 'sec': return c.sec || '';
       case 'w':   return c.weights[index] != null ? c.weights[index] : -1;
-      case 'iv':  return c.iv ?? 0;
-      case 'hv':  return c.hv ?? 0;
-      case 'rho': return c.rho ?? 0;
-      case 'vega': return -(parseFloat(c.iv) || 0) * 1.4;
-      case 'score': return c.score ?? 0;
+      case 'iv': case 'hv': case 'rho': case 'vega': case 'score': return c[k] ?? -1;   // non mesuré → en fin de liste
       default: return 0;
     }
   };
@@ -84,7 +81,7 @@ function StepComposants({ components, index, selected, onToggle, onAdd, onSelect
               <button onMouseDown={e => { e.preventDefault(); add(up); }}
                 style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '9px 12px', background: 'var(--bg-elevated)', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
                 <span style={{ font: '700 12px/1 var(--font-mono)', color: 'var(--accent-hover)' }}>+ Ajouter {up}</span>
-                <span style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>symbole hors base — données estimées</span>
+                <span style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>hors composition de l'indice — noté à l'ajout</span>
               </button>
             )}
           </div>
@@ -115,7 +112,7 @@ function StepComposants({ components, index, selected, onToggle, onAdd, onSelect
                 <td style={{ padding: '11px 14px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <span onClick={() => onShowScore && onShowScore(c.t)} title={onShowScore ? 'Voir le résumé du score' : ''} style={{ font: 'var(--type-ticker)', color: onShowScore ? 'var(--accent-hover)' : 'var(--text)', cursor: onShowScore ? 'pointer' : 'default', textDecoration: onShowScore ? 'underline' : 'none', textUnderlineOffset: 2 }}>{c.t}</span>
-                    {c.earnings && <span title="Earnings proche" style={{ color: 'var(--warn)' }}>●</span>}
+                    {c.earnings && <span title="Résultats publiés avant l'échéance" style={{ color: 'var(--warn)' }}>●</span>}
                     {!c.member && <span style={{ font: '9px/1 var(--font-mono)', padding: '1px 5px', borderRadius: 3, background: 'var(--bg-elevated)', border: '1px solid var(--border)', color: 'var(--text-dim)' }}>ajouté</span>}
                   </div>
                   <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)' }}>{c.n}</div>
@@ -123,15 +120,15 @@ function StepComposants({ components, index, selected, onToggle, onAdd, onSelect
                 <td style={{ padding: '11px 14px', font: 'var(--type-caption)', color: 'var(--text-muted)' }}>{c.sec}</td>
                 <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: c.weights[index] != null ? 'var(--text-soft)' : 'var(--text-dim)' }}>{c.weights[index] != null ? c.weights[index] + '%' : '—'}</td>
                 {adv ? <>
-                  <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }}>{c.iv}</td>
-                  <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-muted)' }}>{c.hv}</td>
+                  <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }} title={c.ivEst ? "IV estimée depuis la volatilité historique : pas d'options accessibles" : undefined}>{num(c.iv, 1, c.ivEst)}</td>
+                  <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-muted)' }}>{num(c.hv)}</td>
                 </> : (
-                  <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }}>{c.iv} / {c.hv}</td>
+                  <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }}>{num(c.iv, 1, c.ivEst)} / {num(c.hv)}</td>
                 )}
-                <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: (c.rho ?? 0.5) < 0.5 ? 'var(--pos-bright)' : 'var(--text-soft)' }}>{(c.rho ?? 0.5).toFixed(2)}</td>
-                {adv && <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }}>−{(parseFloat(c.iv) * 1.4).toFixed(0)}</td>}
+                <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: c.rho != null && c.rho < 0.5 ? 'var(--pos-bright)' : 'var(--text-soft)' }}>{num(c.rho, 2)}</td>
+                {adv && <td style={{ padding: '11px 14px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }} title="Vega d'un straddle acheté, pour un contrat et un point d'IV">{c.vega != null ? dxA(c.vega) : '—'}</td>}
                 <td style={{ padding: '11px 14px', textAlign: 'right' }}>
-                  <div onClick={() => onShowScore && onShowScore(c.t)} title={onShowScore ? 'Voir le résumé du score' : ''} style={{ display: 'inline-block', cursor: onShowScore ? 'pointer' : 'default' }}><ScoreBadge score={c.score} max={0} label="" /></div>
+                  <div onClick={() => onShowScore && onShowScore(c.t)} title={onShowScore ? 'Voir le résumé du score' : ''} style={{ display: 'inline-block', cursor: onShowScore ? 'pointer' : 'default' }}><window.ScorePill score={c.score} /></div>
                 </td>
                 <td style={{ padding: '11px 14px', textAlign: 'right' }}>
                   <input type="checkbox" checked={selected.has(c.t)} onChange={() => onToggle(c.t)} style={{ accentColor: 'var(--accent)', width: 15, height: 15 }} />
@@ -175,7 +172,7 @@ const dxMag = n => window.DXMoney ? window.DXMoney.value(Math.abs(n), { sign: fa
 /* ─── Strategy Builder: 8-step wizard ──────────────────────────── */
 function Builder({ listId, onNav, onScore, mode, lists, moduleCtx, onModuleCtx, pro }) {
   const _fx = window.useCurrency ? window.useCurrency() : null;   // re-render au changement de devise
-  const { Stepper, Badge, ScoreBadge, MetricCard, CorrelationGauge, WarningPanel, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
+  const { Stepper, Badge } = window.DispersionXDesignSystem_cb86be;
   const STEPS = ['Indice', 'Échéance', 'Source', 'Composants', 'Corrélation', 'Structure', 'Construction', 'Risque', 'Synthèse'];
   const d0 = listId ? null : _builderDraft;   // brouillon à restaurer (hors entrée ciblée)
   const [step, setStep] = React.useState(d0 ? d0.step : (listId ? 3 : 0));
@@ -233,7 +230,7 @@ function Builder({ listId, onNav, onScore, mode, lists, moduleCtx, onModuleCtx, 
   }, [selectedIndex]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // Constituants RÉELS et COMPLETS de l'indice sélectionné via l'endpoint
-  // /api/indices/:symbol/components (FMP → repli statique → base mock). Peuple
+  // /api/indices/:symbol/components. Peuple
   // l'étape Composants avec TOUTES les actions de l'indice choisi (et lui seul).
   React.useEffect(() => {
     let cancelled = false;
@@ -255,9 +252,10 @@ function Builder({ listId, onNav, onScore, mode, lists, moduleCtx, onModuleCtx, 
   }, [selectedIndex, selectedDuration]);
 
   React.useEffect(() => {
-    const onUpd = (e) => { if (!e.detail || e.detail.symbol === selectedIndex) setScoreTick(t => t + 1); };
+    const onUpd = (e) => { if (!e.detail || !e.detail.symbol || e.detail.symbol === selectedIndex) setScoreTick(t => t + 1); };
     window.addEventListener('dx-index-update', onUpd);
-    return () => window.removeEventListener('dx-index-update', onUpd);
+    window.addEventListener('dx-score-view-changed', onUpd);
+    return () => { window.removeEventListener('dx-index-update', onUpd); window.removeEventListener('dx-score-view-changed', onUpd); };
   }, [selectedIndex]);
 
   // Liste effective : celle passée en contexte, une liste choisie comme source,
@@ -321,61 +319,42 @@ function Builder({ listId, onNav, onScore, mode, lists, moduleCtx, onModuleCtx, 
     })();
   }, [step, effectiveListId, creatingDraft, selectedItems, selectedIndex]);
 
-  const D = window.DXData;
+  // Titres hors composition de l'indice (liste personnalisée, symbole tapé) : notés à la demande,
+  // face au même indice et sur la même ancre que les autres.
+  React.useEffect(() => {
+    const members = new Set(idxComps.map(c => c.ticker));
+    if (!members.size || !window.DXStore) return;
+    const outside = [...new Set([...(list?.items || []).map(i => i.ticker), ...extraTickers, ...selectedItems])].filter(t => t && !members.has(t));
+    if (!outside.length) return;
+    window.DXStore.resolveRhoImpl(selectedIndex, selectedDuration).catch(() => null)
+      .then(() => outside.forEach(t => DXApi.autoScore(selectedIndex, t, selectedDuration).then(() => setScoreTick(x => x + 1)).catch(() => {})));
+  }, [idxComps, list, extraTickers, selectedItems, selectedIndex, selectedDuration]);
 
-  // Univers = TOUS les constituants de l'indice sélectionné (et lui seul),
-  // enrichis par la base connue (poids/score réels) ou via synthVol, plus les
-  // tickers ajoutés à la recherche.
+  // Univers = TOUS les constituants de l'indice sélectionné (et lui seul), plus les tickers ajoutés.
+  // IV, HV, ρ, vega et score sont ceux de la fiche du titre (DXStore.scoreOf). « — » tant qu'ils ne sont
+  // pas calculés : pour 484 actions sur 496, ces colonnes venaient d'un hachage du symbole.
   const components = React.useMemo(() => {
     const map = {};
-    // Base mock (rho/beta riches) pour enrichir les noms connus.
-    const known = {};
-    (window.DXMock?.getComponents(selectedIndex) || []).forEach(c => { if (c.ticker) known[c.ticker] = c; });
-    // Score RÉEL : store global (autoScore mémoïsé, = onglet Indices/ScoreModal),
-    // puis cache API, puis score statique connu — JAMAIS le hash arbitraire.
-    const storeScores = (window.DXStore && window.DXStore.getScores(selectedIndex, selectedDuration)) || {};
-    const scoreOf = (t, knownScore) => {
-      if (storeScores[t] != null) return storeScores[t];
-      const cached = (window.DXApi && window.DXApi.getCachedScore) ? window.DXApi.getCachedScore(selectedIndex, t, selectedDuration) : null;
-      if (cached != null) return cached;
-      return knownScore != null ? knownScore : null;
-    };
-    const enrich = (t, member, idxTag) => {
-      const k = known[t];
-      const v = (window.DXMock && window.DXMock.synthVol) ? window.DXMock.synthVol(t) : {};
+    const enrich = (t, member) => {
+      const shown = window.DXStore && window.DXStore.scoreOf ? window.DXStore.scoreOf(selectedIndex, t, selectedDuration) : null;
+      const st = shown?.result?.stock || {}, sc = shown?.result?.scoring || {};
       return {
-        t, n: v.name || (k && k.name) || t,
-        sec: (k && k.sector) || v.sector || 'Autre',
-        iv: (k && k.iv != null ? k.iv : v.iv_est),
-        hv: (k && k.hv != null ? k.hv : v.hv30),
-        rho: (k && k.rho != null ? k.rho : (v.correlation ?? 0.5)),
-        score: scoreOf(t, k && k.score != null ? k.score : null),
-        earnings: !!(k && k.earnings),
-        beta: (k && k.beta != null ? k.beta : v.beta),
-        member, indices: [idxTag], weights: {},
+        t, n: t, sec: '—', iv: st.iv ?? null, ivEst: st.iv_source === 'estimated_from_hv', hv: st.hv ?? null,
+        rho: sc.rho_real_expected ?? null, vega: st.greeks?.vega ?? null, score: shown?.score ?? null,
+        earnings: !!st.earnings_in_strategy, member, indices: [member ? selectedIndex : 'Ajouté'], weights: {},
       };
     };
-    // Constituants réels (objets de l'endpoint : ticker/name/sector/weight).
-    (idxComps.length ? idxComps : (window.DXMock?.getComponents(selectedIndex) || [])).forEach(c => {
-      const t = c.ticker; if (!t || map[t]) return;
-      const e = enrich(t, true, selectedIndex);
+    idxComps.forEach(c => {
+      if (map[c.ticker]) return;
+      const e = map[c.ticker] = enrich(c.ticker, true);
       if (c.name) e.n = c.name;
       if (c.sector) e.sec = c.sector;
-      e.weights[selectedIndex] = (c.weight != null ? c.weight : (known[t] ? known[t].weight : null));
-      map[t] = e;
+      e.weights[selectedIndex] = c.weight ?? null;
     });
-    // Tickers ajoutés à la recherche / sélectionnés hors constituants.
-    const extras = new Set([
-      ...((list?.items || []).map(i => i.ticker)),
-      ...extraTickers,
-      ...selectedItems,
-    ].filter(Boolean));
-    extras.forEach(t => { if (!map[t]) map[t] = enrich(t, false, 'Ajouté'); });
+    [...(list?.items || []).map(i => i.ticker), ...extraTickers, ...selectedItems]
+      .forEach(t => { if (t && !map[t]) map[t] = enrich(t, false); });
     return Object.values(map);
   }, [selectedIndex, selectedDuration, idxComps, list, extraTickers, selectedItems, scoreTick]);
-
-  const DEMO_TICKERS = ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'META'];
-  const CONTRACT = 100;
 
   function handleBuild() {
     setBuilding(true);
@@ -529,7 +508,7 @@ function Builder({ listId, onNav, onScore, mode, lists, moduleCtx, onModuleCtx, 
 
   function StepIndice({ selected, onSelect }) {
     // Les 5 vrais indices du site (mêmes données que le reste de la plateforme).
-    const indices = (window.DXMock && window.DXMock.indices) || [];
+    const indices = window.DXIndices || [];
     const diffTone = { 'débutant': 'pos', 'intermédiaire': 'info', 'avancé': 'warn' };
     return (
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 }}>
@@ -626,7 +605,7 @@ function Builder({ listId, onNav, onScore, mode, lists, moduleCtx, onModuleCtx, 
                     borderRadius: 'var(--radius-lg)', padding: '12px 14px', color: 'var(--text)',
                   }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                      <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: (l.avg_score || 0) > 60 ? 'var(--pos)' : 'var(--warn)' }} />
+                      <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: window.scoreInk(window.DXStore.listScore(l)) }} />
                       <span style={{ font: '600 13px/1 var(--font-sans)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{l.name}</span>
                       {on && <span style={{ font: '700 11px/1 var(--font-mono)', color: 'var(--accent-hover)' }}>✓</span>}
                     </div>
@@ -648,79 +627,59 @@ function Builder({ listId, onNav, onScore, mode, lists, moduleCtx, onModuleCtx, 
   // StepComposants est défini au niveau module (au-dessus) pour conserver son
   // état de recherche/filtre entre les re-renders du Builder.
 
-  function StepCorrelation({ index }) {
-    const corr = window.DXMock?.correlation || {};
-    const rhoImpl = corr.rho_impl ?? 0.52;
-    const rhoReal = corr.rho_real ?? 0.45;
-    const prime = ((rhoImpl - rhoReal) * 100).toFixed(1);
-    return (
-      <div style={{ display: 'grid', gridTemplateColumns: '300px 1fr', gap: 18, alignItems: 'start' }}>
-        <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: 22, display: 'flex', justifyContent: 'center' }}>
-          <CorrelationGauge implied={rhoImpl} realized={rhoReal} size={250} />
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12 }}>
-            <MetricCard label="Corrélation implicite" value={rhoImpl.toFixed(2)} hint="Ce que le marché price via les options" accent="var(--accent)" />
-            <MetricCard label="Corrélation réalisée" value={rhoReal.toFixed(2)} hint="Observée historiquement sur les composants" accent="var(--info)" />
-            <MetricCard label="Prime de corrélation" value={(prime >= 0 ? '+' : '') + prime} unit="pts" accent="var(--pos)" />
-            <MetricCard label="Lecture stratégique" value={parseFloat(prime) > 3 ? 'Favorable' : 'Neutre'} accent={parseFloat(prime) > 3 ? 'var(--pos)' : 'var(--warn)'} />
-          </div>
-          <WarningPanel tone="info" title="Lecture">
-            La corrélation implicite ({rhoImpl.toFixed(2)}) est {parseFloat(prime) > 0 ? 'supérieure' : 'inférieure'} à la réalisée ({rhoReal.toFixed(2)}) — contexte {parseFloat(prime) > 3 ? 'favorable' : 'neutre'} à une dispersion classique.
-          </WarningPanel>
-        </div>
-      </div>
-    );
-  }
-
 }
 
-/* ─── Trade Brief inlined (shown at step 7) ─────────────────────── */
+/* ─── Synthèse (étape 9) : la stratégie enregistrée, contrôlée sur le marché du jour ───
+   Les arguments, les risques et la checklist étaient des phrases fixes, déjà cochées quelle que soit
+   la position. Ils viennent maintenant de la revue partagée avec l'écran Checklist. */
+const BRIEF_SIZING = { vega_neutral: 'vega-neutre', gamma_flat: 'gamma-flat', theta_flat: 'theta-flat', premium_neutral: 'premium-neutral', equal_weight: '1 lot par titre' };
 function TradeBrief({ data, onNav, pro }) {
   const isPro = pro != null ? !!pro : !!(window.DXCloud && window.DXCloud.pro);
-  const { Badge, MetricCard, RiskBadge, WarningPanel, ScoreBadge } = window.DispersionXDesignSystem_cb86be;
-  const D        = data || window.DXData || {};
-  const strategy = D.strategy || null;
-  const CONTRACT = 100;
+  const { Badge, MetricCard, RiskBadge } = window.DispersionXDesignSystem_cb86be;
+  const strategy = (data && data.strategy) || null;
+  const [review, setReview] = React.useState(null);   // { model, checks }
+  React.useEffect(() => {
+    let dead = false;
+    setReview(null);
+    if (strategy && window.DXTradeReview) window.DXTradeReview(strategy.listId, strategy).then(r => { if (!dead) setReview(r); }).catch(() => {});
+    return () => { dead = true; };
+  }, [strategy]);
 
-  // Build legs from strategy if available, else fall back to static
-  let L;
-  if (strategy?.components) {
-    const port = strategy.portfolio || {};
-    L = {
-      index: {
-        t:      (strategy.indexEtf && strategy.indexEtf !== strategy.index ? strategy.indexEtf + ' (' + strategy.index + ')' : strategy.index) || 'SPX',
-        strike: 'ATM',
-        prime:  '−' + dxMag(port.idxPrem || 0) + ' ' + dxSym(),
-        vega:   '−' + dxMag(port.idxVega || 0) + ' ' + dxSym() + '/1%',
-        theta:  '+' + dxMag(port.idxTheta || 0) + ' ' + dxSym() + '/j',
-        qty:    strategy.nIndex,
-        action: 'Vendre straddle',
-        exp:    strategy.expiry && window.DXExpiry ? `exp. ${window.DXExpiry.fmtExpiry(strategy.expiry)} (${strategy.duration} DTE)` : strategy.duration + ' DTE',
-      },
-      basket: strategy.components.map(c => ({
-        t:     c.ticker,
-        prime: '+' + dxMag(c.premium || 0) + ' ' + dxSym(),
-        vega:  '+' + dxMag(c.vega || 0) + ' ' + dxSym() + '/1%',
-        theta: dxA(c.theta || 0, { sign: false }) + ' ' + dxSym() + '/j',
-        qty:   c.nContracts,
-      })),
-    };
-  } else {
-    // Aucune stratégie ET aucune donnée de démo : ne RIEN inventer. L'ancien repli
-    // fabriquait une jambe SPX fictive — une synthèse plausible mais fausse, sur
-    // laquelle l'utilisateur aurait pu croire lire sa position.
-    if (!D.legs) return (
-      <div style={{ padding: '48px 24px', textAlign: 'center', background: 'var(--bg-card)', border: '1px dashed var(--border)', borderRadius: 'var(--radius-lg)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-        <div style={{ font: 'var(--type-title)', color: 'var(--text)' }}>Aucune stratégie à résumer</div>
-        <div style={{ font: 'var(--type-body-sm)', color: 'var(--text-muted)', maxWidth: 420 }}>
-          Dimensionnez d'abord la position à l'étape <strong style={{ color: 'var(--text-soft)' }}>Construction</strong> : le module enregistre la répartition des contrats, et la synthèse s'appuie dessus.
-        </div>
-        {onNav && <button onClick={() => onNav('construction')} style={{ font: '600 12px/1 var(--font-sans)', padding: '10px 18px', borderRadius: 'var(--radius)', border: 'none', background: 'var(--accent)', color: '#fff', cursor: 'pointer' }}>Aller à la Construction →</button>}
+  // Aucune stratégie : ne RIEN inventer. L'ancien repli fabriquait une jambe SPX fictive — une synthèse
+  // plausible mais fausse, sur laquelle l'utilisateur aurait pu croire lire sa position.
+  if (!strategy?.components) return (
+    <div style={{ padding: '48px 24px', textAlign: 'center', background: 'var(--bg-card)', border: '1px dashed var(--border)', borderRadius: 'var(--radius-lg)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+      <div style={{ font: 'var(--type-title)', color: 'var(--text)' }}>Aucune stratégie à résumer</div>
+      <div style={{ font: 'var(--type-body-sm)', color: 'var(--text-muted)', maxWidth: 420 }}>
+        Dimensionnez d'abord la position à l'étape <strong style={{ color: 'var(--text-soft)' }}>Construction</strong> : le module enregistre la répartition des contrats, et la synthèse s'appuie dessus.
       </div>
-    );
-    L = D.legs;
-  }
+      {onNav && <button onClick={() => onNav('construction')} style={{ font: '600 12px/1 var(--font-sans)', padding: '10px 18px', borderRadius: 'var(--radius)', border: 'none', background: 'var(--accent)', color: '#fff', cursor: 'pointer' }}>Aller à la Construction →</button>}
+    </div>
+  );
+
+  // Primes en flux de trésorerie : + encaissé (indice vendu), − payé (composants achetés).
+  const port = strategy.portfolio || {}, sizing = BRIEF_SIZING[strategy.sizingMethod || 'vega_neutral'];
+  const L = {
+    index: {
+      t:      strategy.indexEtf && strategy.indexEtf !== strategy.index ? strategy.indexEtf + ' (' + strategy.index + ')' : strategy.index,
+      strike: 'ATM',
+      prime:  '+' + dxMag(port.idxPrem || 0) + ' ' + dxSym(),
+      vega:   '−' + dxMag(port.idxVega || 0) + ' ' + dxSym() + '/1%',
+      theta:  '+' + dxMag(port.idxTheta || 0) + ' ' + dxSym() + '/j',
+      qty:    strategy.nIndex,
+      exp:    strategy.expiry && window.DXExpiry ? `exp. ${window.DXExpiry.fmtExpiry(strategy.expiry)} (${strategy.duration} DTE)` : strategy.duration + ' DTE',
+    },
+    basket: strategy.components.map(c => ({
+      t:     c.ticker,
+      prime: '−' + dxMag(c.premium || 0) + ' ' + dxSym(),
+      vega:  '+' + dxMag(c.vega || 0) + ' ' + dxSym() + '/1%',
+      theta: '−' + dxMag(c.theta || 0) + ' ' + dxSym() + '/j',
+      qty:   c.nContracts,
+    })),
+  };
+  const engine = window.DXRiskEngine, model = review && review.model, checks = review && review.checks;
+  const scen = model ? engine.SCENARIOS.map(d => ({ ...d, pnl: engine.scenarioPnL(model, engine.scenarioParams(d, model)).total })) : null;
+  const pending = (txt) => <div style={{ font: 'var(--type-body-sm)', color: 'var(--text-muted)' }}>{review ? txt : 'Contrôle sur le marché du jour…'}</div>;
 
   const Section = ({ n, title, children }) => (
     <section>
@@ -757,24 +716,21 @@ function TradeBrief({ data, onNav, pro }) {
             <Badge tone="info">Brouillon</Badge>
           </div>
           <div style={{ font: 'var(--type-data-sm)', color: 'var(--text-muted)', marginTop: 8 }}>
-            {strategy?.index || D.index_symbol || 'SPX'} · dispersion · {strategy?.duration || D.duration || 30} DTE · généré le {today}
+            {strategy.index} · dispersion · {strategy.duration} DTE · généré le {today}
           </div>
         </div>
-        {D.score ? <ScoreBadge score={D.score} size="lg" /> : null}
       </div>
-      {strategy && (
-        <div style={{ padding: '10px 14px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderLeft: '3px solid var(--pos)', borderRadius: 'var(--radius)', display: 'flex', gap: 10, alignItems: 'center' }}>
-          <span style={{ color: 'var(--pos-bright)', font: '700 13px/1 var(--font-mono)' }}>✓</span>
-          <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>
-            Stratégie calculée — {strategy.nIndex} contrat(s) {strategy.index} · {(strategy.components || []).length} composants · sizing {strategy.sizingMethod === 'vega_neutral' ? 'vega-neutre' : 'poids égaux'} · Vega net <strong style={{ color: 'var(--pos-bright)' }}>{dxA(strategy.portfolio?.netVega || 0, { sign: false })} {dxSym()}/1%</strong>{strategy.deltaHedge && strategy.deltaHedge !== 'none' ? <> · Δ couvert <strong style={{ color: 'var(--pos-bright)' }}>({strategy.deltaHedge === 'index' ? 'par l\'indice' : 'par sous-jacent'})</strong></> : ''}
-          </span>
-        </div>
-      )}
+      <div style={{ padding: '10px 14px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderLeft: '3px solid var(--pos)', borderRadius: 'var(--radius)', display: 'flex', gap: 10, alignItems: 'center' }}>
+        <span style={{ color: 'var(--pos-bright)', font: '700 13px/1 var(--font-mono)' }}>✓</span>
+        <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>
+          Stratégie calculée — {strategy.nIndex} contrat(s) {strategy.index} · {(strategy.components || []).length} composants · sizing {sizing} · Vega net <strong style={{ color: 'var(--text)' }}>{dxA(port.netVega || 0)} {dxSym()}/1%</strong>{strategy.deltaHedge && strategy.deltaHedge !== 'none' ? <> · Δ couvert <strong style={{ color: 'var(--pos-bright)' }}>({strategy.deltaHedge === 'index' ? 'par l\'indice' : 'par sous-jacent'})</strong></> : ''}
+        </span>
+      </div>
 
       {/* Résumé */}
       <Section n="01" title="Résumé">
         <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderLeft: '3px solid var(--accent)', borderRadius: 'var(--radius)', padding: '16px 18px', font: 'var(--type-body)', fontSize: 16, lineHeight: 1.6, color: 'var(--text-soft)' }}>
-          Vous <strong style={{ color: 'var(--text)' }}>vendez la volatilité de l'indice</strong> (short straddle {D.index_symbol || 'SPX'}) et <strong style={{ color: 'var(--text)' }}>achetez la volatilité des composants</strong> (long straddles). La stratégie est approximativement <strong style={{ color: 'var(--pos-bright)' }}>vega-neutre</strong> et <strong style={{ color: 'var(--text)' }}>short corrélation</strong> : elle profite si les composants se dispersent davantage que ce que l'indice price.
+          Vous <strong style={{ color: 'var(--text)' }}>vendez la volatilité de l'indice</strong> (short straddle {L.index.t}) et <strong style={{ color: 'var(--text)' }}>achetez la volatilité des composants</strong> (long straddles). La stratégie est dimensionnée <strong style={{ color: 'var(--text)' }}>{sizing}</strong> et <strong style={{ color: 'var(--text)' }}>short corrélation</strong> : elle profite si les composants se dispersent davantage que ce que l'indice price.
         </div>
       </Section>
 
@@ -785,7 +741,7 @@ function TradeBrief({ data, onNav, pro }) {
             <div style={{ padding: '10px 14px', background: 'var(--bg-elevated)', font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--neg-bright)' }}>Jambe indice · short</div>
             <LegRow head cols={['', 'Prime', 'Vega', 'Theta', 'Qté']} />
             <LegRow cols={[`${L.index.t} ${L.index.strike}`, L.index.prime, L.index.vega, L.index.theta, L.index.qty]} />
-            <div style={{ padding: '12px 14px', font: 'var(--type-body-sm)', color: 'var(--text-muted)' }}>{L.index.action} · {L.index.exp}</div>
+            <div style={{ padding: '12px 14px', font: 'var(--type-body-sm)', color: 'var(--text-muted)' }}>Vendre straddle · {L.index.exp}</div>
           </div>
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', overflow: 'hidden' }}>
             <div style={{ padding: '10px 14px', background: 'var(--bg-elevated)', font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--pos-bright)' }}>Panier composants · long</div>
@@ -795,9 +751,8 @@ function TradeBrief({ data, onNav, pro }) {
         </div>
         {/* Vega balance */}
         {(() => {
-          const idxV  = strategy ? Math.abs(strategy.portfolio?.idxVega || 0)  : 620;
-          const compV = strategy ? Math.abs(strategy.portfolio?.compVega || 0) : 572;
-          const netV  = strategy ? Math.round(strategy.portfolio?.netVega || 0) : -48;
+          const idxV = Math.abs(port.idxVega || 0), compV = Math.abs(port.compVega || 0), netV = Math.round(port.netVega || 0);
+          const tone = Math.abs(netV) < 60 ? 'pos' : Math.abs(netV) < 250 ? 'warn' : 'neg';   // seuils du Risk Lab
           const total = idxV + compV || 1;
           const idxPct  = (idxV  / total * 48).toFixed(1);
           const compPct = (compV / total * 48).toFixed(1);
@@ -814,8 +769,8 @@ function TradeBrief({ data, onNav, pro }) {
                 <span style={{ font: 'var(--type-data-sm)', color: 'var(--pos-bright)', width: 140, textAlign: 'right' }}>Composants +{dxMag(compV)}</span>
               </div>
               <div style={{ textAlign: 'center', marginTop: 10 }}>
-                <span style={{ font: '700 11px/1 var(--font-mono)', padding: '3px 8px', borderRadius: 'var(--radius)', background: 'var(--pos-soft)', border: '1px solid var(--pos)', color: 'var(--pos-bright)' }}>
-                  Vega net {dxA(netV)} {dxSym()}/1% · {Math.abs(netV) < 30 ? 'quasi-neutre' : Math.abs(netV) < 80 ? 'légèrement déséquilibré' : 'déséquilibré'}
+                <span style={{ font: '700 11px/1 var(--font-mono)', padding: '3px 8px', borderRadius: 'var(--radius)', background: `var(--${tone}-soft)`, border: `1px solid var(--${tone})`, color: `var(--${tone}-bright, var(--${tone}))` }}>
+                  Vega net {dxA(netV)} {dxSym()}/1% · {tone === 'pos' ? 'quasi-neutre' : tone === 'warn' ? 'légèrement déséquilibré' : 'déséquilibré'}
                 </span>
               </div>
             </div>
@@ -826,66 +781,49 @@ function TradeBrief({ data, onNav, pro }) {
       {/* Pourquoi / risques */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 24 }}>
         <Section n="03" title="Pourquoi ce trade ?">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            {['Prime de corrélation mesurée à l\'étape Corrélation', 'ρ implicite > ρ̂ réalisée observé sur le panier', 'Composants à faible corrélation disponibles', 'Position quasi vega-neutre'].map((t) => (
-              <div key={t} style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-                <span style={{ color: 'var(--pos-bright)', marginTop: 2, flexShrink: 0 }}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5" /></svg>
-                </span>
-                <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>{t}</span>
-              </div>
-            ))}
-          </div>
+          {checks ? <window.CheckSection title="Mesuré aujourd'hui" checks={checks.construction} /> : pending('Contrôle indisponible.')}
         </Section>
-        <Section n="04" title="Ce qui peut mal se passer">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            {[['Sell-off corrélé', 'critique'], ['Vol crush sur les composants', 'élevé'], ['Theta négatif sur le panier', 'modéré'], ['Earnings pendant la vie du trade', 'modéré']].map(([t, lv]) => (
-              <div key={t} style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>{t}</span>
-                <RiskBadge level={lv} size="sm" />
-              </div>
-            ))}
-          </div>
+        <Section n="04" title="Ce qui peut arriver">
+          {scen ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+              {scen.map(s => (
+                <div key={s.name} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                  <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)', flex: 1 }}>{s.name}</span>
+                  <span style={{ font: 'var(--type-data-sm)', color: s.pnl >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{dxA(s.pnl)} {dxSym()}</span>
+                  <RiskBadge level={s.risk} size="sm" />
+                </div>
+              ))}
+              <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>Scénarios du Risk Lab, sur vos quantités et les cours du jour.</div>
+            </div>
+          ) : pending('Cours du jour indisponibles : scénarios non chiffrés.')}
         </Section>
       </div>
 
       {/* Données clés */}
       <Section n="05" title="Données clés">
-        {(() => {
-          const port = strategy?.portfolio;
-          const netV = port ? Math.round(port.netVega || 0)  : -48;
-          const netT = port ? Math.round(port.netTheta || 0) : 96;
-          const netP = port ? Math.round(port.netPremium || 0) : 1240;
-          const nW   = (L.basket || []).length || 5;
-          const dur  = strategy?.duration || D.duration || 30;
-          return (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
-              <MetricCard label="Vega net" value={dxA(netV)} unit={dxSym() + '/1%'} accent="var(--pos)" hint={strategy ? 'Position réelle' : 'Estimé'} />
-              <MetricCard label="Theta /jour" value={dxA(netT)} unit={dxSym()} accent="var(--warn)" hint={strategy ? 'Position réelle' : 'Estimé'} />
-              <MetricCard label="Prime nette" value={dxA(netP)} unit={dxSym()} accent="var(--accent)" />
-              <MetricCard label="Composants" value={String(nW)} accent="var(--info)" hint={strategy?.sizingMethod === 'vega_neutral' ? 'Lots calculés (vega-neutre)' : '1 lot chacun'} />
-              <MetricCard label="Contrats indice" value={String(strategy?.nIndex || 1)} accent="var(--info)" hint={'Short straddle ' + (strategy?.index || 'SPX')} />
-              <MetricCard label="Durée" value={String(dur)} unit="DTE" accent="var(--info)" />
-              <MetricCard label="Pire scénario" value="Sell-off corrélé" accent="var(--neg)" hint="À chiffrer dans le Risk Lab" />
-              <MetricCard label="Données" value={strategy ? 'Prix réels' : 'Estimées'} accent={strategy ? 'var(--pos)' : 'var(--warn)'} hint={strategy ? 'IV estimée depuis la HV' : 'HV estimée'} />
-            </div>
-          );
-        })()}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
+          <MetricCard label="Vega net" value={dxA(port.netVega || 0)} unit={dxSym() + '/1%'} accent="var(--info)" hint="À la construction" />
+          <MetricCard label="Theta /jour" value={dxA(port.netTheta || 0)} unit={dxSym()} accent="var(--warn)" hint="À la construction" />
+          <MetricCard label="Prime nette" value={dxA(port.netPremium || 0)} unit={dxSym()} accent="var(--accent)" hint={(port.netPremium || 0) >= 0 ? 'Encaissée' : 'Payée'} />
+          <MetricCard label="Composants" value={String(L.basket.length)} accent="var(--info)" hint={sizing} />
+          <MetricCard label="Contrats indice" value={String(strategy.nIndex || 1)} accent="var(--info)" hint={'Short straddle ' + L.index.t} />
+          <MetricCard label="Durée" value={String(strategy.duration)} unit="DTE" accent="var(--info)" />
+          <MetricCard label="Sell-off corrélé" value={scen ? dxA(scen[0].pnl) : '—'} unit={scen ? dxSym() : ''} accent="var(--neg)" hint={scen ? 'Indice −6 % en 5 jours' : review ? 'Non chiffré' : 'Calcul…'} />
+          <MetricCard label="IV composants" value={model ? model.avgIV.toFixed(1) : '—'} unit={model ? '%' : ''} accent="var(--info)" hint={model ? (model.ivEstimated.length ? 'En partie estimée' : 'Options cotées') : review ? 'Indisponible' : 'Calcul…'} />
+        </div>
       </Section>
 
       {/* Checklist */}
       <Section n="06" title="Checklist avant exécution">
-        <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: '6px 16px' }}>
-          {['IV vérifiée sur source réelle (IBKR) — actuellement estimée', 'Aucun earnings non désiré dans la fenêtre', 'Spread bid/ask acceptable sur chaque jambe', 'Vega net dans la tolérance cible', 'Scénario sell-off corrélé compris et accepté', 'Taille de position validée'].map((t, i) => (
-            <label key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '11px 0', borderBottom: i < 5 ? '1px solid var(--border-subtle)' : 'none', cursor: 'pointer' }}>
-              <input type="checkbox" defaultChecked={i > 0 && i < 4} style={{ accentColor: 'var(--accent)', width: 16, height: 16 }} />
-              <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>{t}</span>
-            </label>
-          ))}
+        {checks ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {checks.data.length > 0 && <window.CheckSection title="Données" checks={checks.data} />}
+            {checks.risk.length > 0 && <window.CheckSection title="Risque" checks={checks.risk} />}
+          </div>
+        ) : pending('Contrôle indisponible.')}
+        <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 10 }}>
+          Vérifiez les prix chez votre courtier avant d'exécuter : les cotations d'options du site sont différées de 15 minutes. Outil d'aide à la décision, pas un conseil financier.
         </div>
-        <WarningPanel tone="warn" title="Avant tout trade" style={{ marginTop: 12 }}>
-          L'IV est actuellement estimée depuis la HV. Branchez IBKR pour des valeurs réelles avant de préparer l'exécution. Outil d'aide à la décision, pas un conseil financier.
-        </WarningPanel>
       </Section>
 
       {/* Export */}

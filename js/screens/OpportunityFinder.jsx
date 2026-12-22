@@ -99,32 +99,20 @@ function oppImpliedCorr(sigmaI, names) {
 }
 
 // Évalue un panier (liste de tickers) : prime, score, diversification, objectif.
-// VEGA-PONDÉRÉ : une dispersion se dimensionne au vega, donc la corrélation
-// réalisée, la corrélation implicite (formule CBOE sur IV) et le score du panier
-// pondèrent chaque nom par son vega. Repli équipondéré si vega indisponible.
+// Une dispersion se dimensionne au VEGA, et l'auto-chercheur donne à chaque jambe la même part du vega
+// (cf. oppRisk) : toutes les moyennes du panier sont donc équipondérées — comme la ρ réalisée de
+// l'écran « liste » et du Correlation Lab. Pondérer par le vega PAR ACTION, comme avant, donnait
+// vingt fois plus de poids à un titre à 1 300 $ qu'à un titre à 65 $.
 function oppEval(members, ctx) {
   const k = members.length;
-  const vg = members.map(m => (ctx.vega && ctx.vega[m] > 0) ? ctx.vega[m] : 1);
-  const vsum = vg.reduce((a, b) => a + b, 0) || k;
-  const vw = vg.map(v => v / vsum);   // parts vega normalisées (Σ = 1)
+  let rnum = 0;
+  for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) rnum += ctx.corr[members[i]][members[j]];
+  const rhoReal = k > 1 ? rnum / (k * (k - 1) / 2) : 0;
 
-  // ρ réalisée VEGA-pondérée sur les paires (Σ vᵢvⱼ ρᵢⱼ / Σ vᵢvⱼ)
-  let rnum = 0, rden = 0;
-  for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) {
-    const wij = vw[i] * vw[j];
-    rnum += wij * ctx.corr[members[i]][members[j]];
-    rden += wij;
-  }
-  const rhoReal = rden ? rnum / rden : 0;
-
-  // ρ implicite RÉELLE du panier (formule CBOE, IV composants vega-pondérés) ;
-  // repli sur l'ancien proxy HV si la formule n'est pas calculable.
-  const names = members.map((m, idx) => ({ w: vw[idx], sigma: (ctx.iv[m] || ctx.hv[m] || 25) / 100 }));
-  let rhoImpl = oppImpliedCorr(ctx.sigmaIdx, names);
-  if (rhoImpl == null) {
-    const avgHV = members.reduce((s, m) => s + (ctx.hv[m] || 25), 0) / k;
-    rhoImpl = Math.min(OPP_RHO_MAX, Math.max(OPP_RHO_MIN, (ctx.sigmaIdx / ((avgHV / 100 * 1.08) || 1e-6)) ** 2));
-  }
+  // ρ implicite de CE panier (formule CBOE), si toutes ses IV sont RÉELLES. Une IV déduite de la
+  // volatilité historique rendrait une « corrélation implicite » qui n'est que du réalisé déguisé.
+  const rhoImpl = members.every(m => ctx.iv[m] > 0)
+    ? oppImpliedCorr(ctx.sigmaIdx, members.map(m => ({ w: 1, sigma: ctx.iv[m] / 100 }))) : null;
   /* ── RÉFÉRENCE DE LA PRIME : l'ancre de l'INDICE ───────────────────────────
      ρ_impl est le prix que le marché met sur la corrélation de l'INDICE — pas une
      propriété des 5 à 20 noms qu'on vient de sélectionner. La calculer sur le
@@ -143,16 +131,15 @@ function oppEval(members, ctx) {
      vient donc pas de la disparition du clamp, mais bien d'une meilleure
      référence. SPX seul ne serait pas concluant — à revérifier sur l'échantillon
      2020 (krach) en cours de collecte.
-     Repli : sans ancre d'indice connue, on garde l'ancien calcul ET son garde-fou
-     de saturation (comportement d'avant, non-cassant). */
+     Repli : sans ancre d'indice connue, on garde le calcul sur le panier ET son
+     garde-fou de saturation. Ni l'un ni l'autre (CAC, DAX) → prime « n.d. ». */
   const rhoImplRef = ctx.rhoImplIndex != null ? ctx.rhoImplIndex : rhoImpl;
   // Une ancre d'indice est toujours dans le domaine de la formule : la saturation
   // ne concerne que le repli sur sous-panier.
   const rhoSaturated = ctx.rhoImplIndex != null ? false : oppSaturated(rhoImpl);
-  const prime = (rhoImplRef - rhoReal) * 100;
+  const prime = rhoImplRef != null ? (rhoImplRef - rhoReal) * 100 : null;
 
-  // Score de dispersion du panier, VEGA-pondéré (Σ vwᵢ·scoreᵢ, Σvw = 1)
-  const avgScore = members.reduce((s, m, idx) => s + vw[idx] * (ctx.score[m] || 0), 0);
+  const avgScore = members.reduce((s, m) => s + (ctx.score[m] || 0), 0) / k;
   // Ramené sur l'échelle V1 : c'est ce niveau-là que W_SCORE et le centrage
   // d'oppScoreOf savent lire (cf. oppScaler). Identité sous V1.
   const scale = ctx.scale || (x => x);
@@ -244,13 +231,13 @@ function oppScoreOf(o) {
 const _btCache = {};
 function btKey(members, index, dur) { return index + '|' + dur + '|' + members.slice().sort().join(','); }
 
-// Stats d'un ensemble de fenêtres (edges en pts) : nombre, réussite, moyenne, cumul.
+// Stats d'un ensemble de fenêtres (primes captées, en pts) : nombre, réussite, moyenne et son erreur-type.
 function btStatsOf(edges) {
   const n = edges.length;
-  if (!n) return { n: 0, hit: 0, avg: 0, cum: 0 };
-  const wins = edges.filter(e => e > 0).length;
-  const cum = edges.reduce((a, b) => a + b, 0);
-  return { n, hit: Math.round((wins / n) * 100), avg: cum / n, cum };
+  if (!n) return { n: 0, hit: 0, avg: 0, se: 0 };
+  const avg = edges.reduce((a, b) => a + b, 0) / n;
+  const se = n > 1 ? Math.sqrt(edges.reduce((a, e) => a + (e - avg) ** 2, 0) / (n - 1) / n) : Infinity;
+  return { n, hit: Math.round(edges.filter(e => e > 0).length / n * 100), avg, se };
 }
 
 // Mini courbe d'équité (prime cumulée capturée) en SVG, largeur fluide.
@@ -295,105 +282,89 @@ async function oppGather(index, dur) {
   if (poolTickers.length < OPP_SIZE_MIN) throw new Error('pas assez d\'actions scorées pour cet indice — réessayez dans quelques secondes (scoring en cours).');
   const gate = { on: gateOn, excluded: gateOn ? excluded : 0, threshold: OPP_COST_GATE, scanned: scored.length };
 
-  const wMap = {};
-  comps.forEach(c => { if (c.ticker) wMap[c.ticker] = (c.weight != null ? c.weight : null); });
-  const [corrData, volData, implData] = await Promise.all([
-    DXApi.getCorrelation(null, poolTickers, index),
+  // Ancre CANONIQUE de l'indice — la même que celle qui a servi à scorer chaque nom, calculée sur le
+  // panier COMPLET. C'est elle qui sert de référence à la prime (cf. oppEval).
+  const S = window.DXStore;
+  let rhoImplIndex = await S.resolveRhoImpl(index, dur).catch(() => null), anchorDur = dur;
+  /* Repli d'ANCRE par HORIZON : à 60/90 j l'ancre peut ne pas se calculer (couverture insuffisante).
+     Sans elle, la prime devient « n.d. » et l'objectif, perdant son terme de prime, retient des paniers
+     dégénérés (5-7 noms ; constaté sur NDX à 60 j). La corrélation d'INDICE varie peu selon l'horizon
+     → celle à 30 j reste une bonne référence. */
+  if (rhoImplIndex == null && dur !== S.DEFAULT_DUR) { anchorDur = S.DEFAULT_DUR; rhoImplIndex = await S.resolveRhoImpl(index, anchorDur).catch(() => null); }
+  const anchor = rhoImplIndex != null ? S.getAnchor(index, anchorDur) : null;
+
+  const [corrData, volData, quotes] = await Promise.all([
+    DXApi.getCorrelation(poolTickers, index),
     DXApi.getBatchVol(poolTickers, index),
-    DXApi.impliedCorrelation(index, poolTickers, poolTickers.map(t => wMap[t]), dur),
+    DXApi.batchQuotes(poolTickers),
   ]);
-  const mt = corrData?.matrixTickers || [];
-  const M = corrData?.matrix || [];
-  if (mt.length < OPP_SIZE_MIN) throw new Error('données de corrélation indisponibles — réessayez.');
+  if (!corrData) throw new Error('données de corrélation indisponibles — réessayez.');
   const corr = {};
-  mt.forEach((ta, i) => { corr[ta] = {}; mt.forEach((tb, j) => { corr[ta][tb] = i === j ? 1 : (M[i] && M[i][j] != null ? M[i][j] : 0.5); }); });
-  const hv = {}, iv = {}, beta = {};
-  (volData?.results || []).forEach(r => { if (r && r.ticker && !r.error) { hv[r.ticker] = r.hv30 != null ? r.hv30 : 25; iv[r.ticker] = r.iv_est != null ? r.iv_est : 30; beta[r.ticker] = r.beta != null ? r.beta : 1.0; } });
-  // Vega réel par nom (via /api/correlation/implied) — pondération vega du panier.
-  const vega = {};
-  (implData?.per_name || []).forEach(p => { if (p && p.ticker && p.vega > 0) vega[p.ticker] = p.vega; });
-  const quotes = d.quotes || {};
-  const price = {}, sector = {};
-  mt.forEach(t => { price[t] = quotes[t] && quotes[t].price != null ? parseFloat(quotes[t].price) : null; });
+  corrData.matrixTickers.forEach((a, i) => { corr[a] = {}; corrData.matrixTickers.forEach((b, j) => { corr[a][b] = corrData.matrix[i][j]; }); });
+  // `iv` : IV RÉELLES seulement (celles qui fondent une corrélation implicite). `ivAny` : y compris
+  // celles déduites de la volatilité historique (titres européens), pour le risque.
+  const hv = {}, iv = {}, ivAny = {}, beta = {}, price = {}, sector = {};
+  (volData?.results || []).forEach(r => {
+    if (!r || r.error) return;
+    hv[r.ticker] = r.hv30; ivAny[r.ticker] = r.iv_est; beta[r.ticker] = r.beta;
+    if (r.iv_src !== 'hv_estimate') iv[r.ticker] = r.iv_est;
+  });
+  quotes.forEach(q => { price[q.ticker] = parseFloat(q.price) || null; });
   comps.forEach(c => { if (c.ticker) sector[c.ticker] = c.sector || 'Autre'; });
-  // σ indice = IV implicite RÉELLE du panier (endpoint /correlation/implied) en
-  // priorité, sinon niveau VIX de la matrice, sinon IV estimée du snapshot.
-  const sigmaIdx = (implData && implData.sigma_index > 0) ? implData.sigma_index / 100
-    : (corrData && corrData.vix_level ? corrData.vix_level / 100 : (d.snap && d.snap.iv_est ? d.snap.iv_est / 100 : 0.18));
-  const pool = mt.filter(t => hv[t] != null && scores[t] != null);
-  if (pool.length < OPP_SIZE_MIN) throw new Error('vivier trop maigre (données de vol manquantes) — réessayez.');
+  // Un titre entre dans le vivier si TOUT est mesuré : score, volatilité, cours, et sa corrélation avec
+  // chacun des autres. Une paire manquante valait auparavant 0,5, un cours manquant 100 $.
+  let pool = corrData.matrixTickers.filter(t => ivAny[t] > 0 && price[t] > 0 && scores[t] != null);
+  for (;;) {
+    const holes = pool.map(a => pool.filter(b => corr[a][b] == null).length), worst = Math.max(0, ...holes);
+    if (!worst) break;
+    pool = pool.filter((_, i) => i !== holes.indexOf(worst));
+  }
+  if (pool.length < OPP_SIZE_MIN) throw new Error('vivier trop maigre (cours ou volatilités manquants) — réessayez.');
+  const snap = d.snap || {};
+  if (!(snap.etf_price > 0) || !(snap.iv_est > 0)) throw new Error('cours ou volatilité de l\'indice indisponibles — réessayez.');
   // Modèle de score actif (V1/V2) + convertisseur vers l'échelle V1, sur laquelle
   // W_SCORE et le centrage d'oppScoreOf ont été calibrés. Identité sous V1.
   const sm = window.DXStore.getScoreModel ? window.DXStore.getScoreModel(index, dur) : null;
-  /* Ancre CANONIQUE de l'indice — la même que celle qui a servi à scorer chaque
-     nom. Calculée sur le panier COMPLET, pas sur le vivier : `implData` ci-dessus
-     porte sur les 25 noms du top, ce qui est encore un sous-panier. C'est cette
-     ancre qui sert de référence à la prime (cf. oppEval). null → repli sur
-     l'ancien calcul par sous-panier, comportement d'avant. */
-  let rhoImplIndex = (window.DXStore && window.DXStore.resolveRhoImpl)
-    ? await window.DXStore.resolveRhoImpl(index, dur).catch(() => null)
-    : null;
-  /* Repli d'ANCRE par HORIZON. À 60/90 j l'ancre d'indice peut
-     ne pas se calculer (coverage insuffisante) → sans elle, oppEval retombe sur le sous-panier qui
-     S'EFFONDRE (clamp) → prime « n.d. » ET, l'objectif perdant son terme de prime, des paniers
-     dégénérés (petits, 5-7 noms). Constaté sur NDX à 60 j. La corrélation d'INDICE varie peu selon
-     l'horizon → l'ancre 30 j est une bien meilleure référence qu'un sous-panier saturé. */
-  if (rhoImplIndex == null && window.DXStore && window.DXStore.resolveRhoImpl) {
-    const DD = window.DXStore.DEFAULT_DUR || 30;
-    if (dur !== DD) rhoImplIndex = await window.DXStore.resolveRhoImpl(index, DD).catch(() => null);
-  }
   return {
-    index, pool, corr, hv, iv, beta, vega, score: scores, price, sector, sigmaIdx, gate,
+    index, pool, corr, hv, iv, ivAny, beta, score: scores, price, sector, gate,
+    sigmaIdx: (anchor && anchor.sigma_index > 0 ? anchor.sigma_index : snap.iv_source === 'estimated' ? 0 : snap.iv_est) / 100,
     scoreModel: sm ? sm.model : 'V1', scale: oppScaler(sm && sm.thresholds),
-    rhoImplIndex,
-    rhoImplPool: (implData && implData.rho_impl != null) ? implData.rho_impl : null,
-    implMethod: implData?.method || null,
-    indexPrice: (d.snap && (d.snap.etf_price || d.snap.price)) || 100,
-    indexIV: (d.snap && d.snap.iv_est) || 18,
-    indexEtf: (d.snap && d.snap.etf) || index,
+    rhoImplIndex, anchor, indexPrice: snap.etf_price, indexIV: snap.iv_est, indexEtf: snap.etf || index,
   };
 }
 
-// Risque INLINE : réutilise le VRAI moteur du Risk Lab (window.DXRisk) → mêmes
-// chiffres. Sizing vega-neutre (strategy=null), grecs nets + 3 scénarios de
-// stress + rapport edge/risque.
-const OPP_SCEN = [
-  { name: 'Sell-off corrélé', tone: 'neg', params: { spot: -6, dIVidx: 18, dIVcomp: 8, rho: 0.92 } },
-  { name: 'Dispersion réalisée', tone: 'pos', params: { spot: 1.5, dIVidx: -3, dIVcomp: 4, rho: 0.25 } },
-  { name: 'Marché calme', tone: 'warn', params: { spot: 0, dIVidx: -3, dIVcomp: -3, rho: 0.74 } },
-];
-function oppRisk(members, ctx, dur) {
-  const R = window.DXRisk;
-  if (!R || !R.buildRiskModel || !R.scenarioPnL) return null;
-  const volMap = {}; members.forEach(t => { volMap[t] = { iv_est: ctx.iv[t], hv30: ctx.hv[t], beta: ctx.beta[t] }; });
+// Risque INLINE : le moteur et les scénarios du Risk Lab (window.DXRisk) → mêmes chiffres. Position
+// vega-neutre à parts égales, dont le moteur choisit la taille : à un seul contrat d'indice, le plancher
+// d'un lot par titre rendait la position fortement acheteuse de volatilité.
+function oppRisk(o, ctx, dur) {
+  const R = window.DXRisk, volMap = {};
+  o.members.forEach(t => { volMap[t] = { iv_est: ctx.ivAny[t], hv30: ctx.hv[t], beta: ctx.beta[t], sector: ctx.sector[t] }; });
   const m = R.buildRiskModel({
-    tickers: members, weightMap: {}, priceMap: ctx.price, volMap,
-    indexSym: ctx.index, indexPrice: ctx.indexPrice, indexIV: ctx.indexIV, duration: dur, strategy: null,
+    tickers: o.members, priceMap: ctx.price, volMap, anchor: ctx.anchor, rhoReal: o.rhoReal,
+    indexSym: ctx.index, indexPrice: ctx.indexPrice, indexIV: ctx.indexIV, duration: dur,
   });
+  if (!m) return null;
   const totalContracts = m.perTicker.reduce((s, t) => s + t.nContracts, 0);
-  const scen = OPP_SCEN.map(s => ({ name: s.name, tone: s.tone, pnl: Math.round(R.scenarioPnL(m, s.params).total) }));
+  const scen = R.SCENARIOS.map(s => ({ name: s.name, tone: s.tone, pnl: Math.round(R.scenarioPnL(m, R.scenarioParams(s, m)).total) }));
   const selloff = scen[0].pnl, disp = scen[1].pnl;
   const edgeRisk = selloff < 0 ? disp / Math.abs(selloff) : null;
-  const cost = oppCost(m, totalContracts, R);
-  return { netVega: m.netVega, netTheta: m.netTheta, netDelta: m.netDelta, netPremium: m.netPremium, totalContracts, scen, edgeRisk, cost };
+  return { netVega: m.netVega, netTheta: m.netTheta, netDelta: m.netDelta, netPremium: m.netPremium, nIndex: m.nIndex, totalContracts, scen, edgeRisk, cost: oppCost(m, totalContracts, ctx.indexEtf, dur) };
 }
 
 // Coûts & capital d'entrée ESTIMÉS (les primes du moteur sont déjà en $ ×100).
 // Débours net = prime des straddles longs − prime reçue du short indice.
-// Exécution ≈ fraction de la prime brute (bid/ask) + commissions par jambe.
+// Exécution = fourchette bid/ask médiane 2022-2026 de CHAQUE jambe (js/lib/corr-cost-data.js, la table
+// de Construction) + commissions ; null si une jambe n'a jamais été mesurée.
 // Capital ≈ débours long + marge du short indice (naked straddle, ~15% notionnel).
-function oppCost(m, totalContracts, R) {
-  const CONTRACT = (R && R.CONTRACT) || 100;
+function oppCost(m, totalContracts, indexEtf, dur) {
   const compPrem = m.compPrem, idxPrem = m.idxPrem;         // $ (long composants, short indice)
-  const grossPrem = compPrem + idxPrem;
   const netDebit = compPrem - idxPrem;
-  const optionLegs = (totalContracts + m.nIndex) * 2;        // call + put par straddle
-  const commission = optionLegs * 0.65;                      // ~0,65 $/jambe à l'entrée
-  const spreadCost = grossPrem * 0.025;                      // ~2,5% de prime brute (croisement bid/ask)
-  const execCost = spreadCost + commission;
-  const marginIdx = idxPrem + 0.15 * m.indexPrice * CONTRACT * m.nIndex;
-  const capitalEst = netDebit + marginIdx;
-  return { netDebit, execCost, marginIdx, capitalEst, grossPrem };
+  const spreadOf = t => window.DXCostComp?.[t]?.sp?.[oppTenorIdx(dur)] ?? null;
+  const legs = [[indexEtf, idxPrem], ...m.perTicker.map(t => [t.ticker, t.greeks.premium * t.nContracts])];
+  const spreadCost = legs.every(([t]) => spreadOf(t) != null) ? legs.reduce((s, [t, prem]) => s + prem * spreadOf(t) / 100, 0) : null;
+  const commission = (totalContracts + m.nIndex) * 2 * 0.65;   // call + put par straddle, ~0,65 $/jambe à l'entrée
+  const marginIdx = idxPrem + 0.15 * m.indexPrice * window.DXRisk.CONTRACT * m.nIndex;
+  return { netDebit, execCost: spreadCost != null ? spreadCost + commission : null, marginIdx, capitalEst: netDebit + marginIdx };
 }
 
 function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
@@ -434,7 +405,7 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
       }
       const c = await oppGather(index, duration);
       const found = oppFind(c);
-      const withPrev = found.map(o => ({ ...o, risk: oppRisk(o.members, c, duration), opp: oppScoreOf(o) }));
+      const withPrev = found.map(o => ({ ...o, risk: oppRisk(o, c, duration), opp: oppScoreOf(o) }));
       _oppCache[key] = { at: Date.now(), ctx: c, results: withPrev };
       setCtx(c); setResults(withPrev);
     } catch (e) { setError(e && e.message ? e.message : 'Recherche impossible.'); }
@@ -459,10 +430,10 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
 
   // Pré-remplit le journal depuis une opportunité (find → journal → suivi).
   function journalize(o) {
-    onNav('journal', { prefill: { label: `Dispersion ${index} · ${o.k} actions`, index, tickers: o.members, horizon: duration, entry_prime: Number(o.prime.toFixed(1)) } });
+    onNav('journal', { prefill: { label: `Dispersion ${index} · ${o.k} actions`, index, tickers: o.members, horizon: duration, entry_prime: o.rhoSaturated ? null : Number(o.prime.toFixed(1)) } });
   }
 
-  // Backtest historique approché d'une opportunité (à la demande).
+  // Prime de corrélation passée de ce panier (à la demande).
   async function toggleBacktest(i, o) {
     const cur = bt[i];
     if (cur && cur.open) { setBt(p => ({ ...p, [i]: { ...p[i], open: false } })); return; }
@@ -472,12 +443,13 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
     setBt(p => ({ ...p, [i]: { open: true, loading: true } }));
     try {
       const data = await DXApi.backtestDispersion(o.members, index, duration);
+      if (data && data.unavailable) throw new Error(`Pas d'historique de corrélation implicite pour ${index} : ses composants n'ont pas d'options accessibles.`);
       if (!data || data.error || !data.cumulative) throw new Error(data && data.error ? 'Historique insuffisant pour ce panier.' : 'Backtest indisponible.');
       _btCache[k] = data;
       setBt(p => ({ ...p, [i]: { open: true, loading: false, data, thr: 60 } }));
     } catch (e) {
       const msg = e && /HTTP (4|5)\d\d/.test(e.message || '')
-        ? 'Historique insuffisant ou indisponible pour ce panier (certaines valeurs manquent de données sur ~2 ans).'
+        ? 'Historique insuffisant ou indisponible pour ce panier (certaines valeurs sont cotées depuis trop peu de temps).'
         : (e && e.message ? e.message : 'Backtest impossible.');
       setBt(p => ({ ...p, [i]: { open: true, loading: false, error: msg } }));
     }
@@ -659,7 +631,7 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
                       domaine, le chiffre ne mesure rien. On affiche « n.d. » plutôt qu'une valeur
                       d'apparence normale — et la prime qui en découle n'est pas montrée non plus. */}
                   <div style={{ textAlign: 'right' }} title={o.rhoSaturated
-                    ? "Prime non calculable : faute d'ancre d'indice, on retombe sur la corrélation implicite de ce seul panier, et elle atteint une borne de la formule (5 % / 95 %)."
+                    ? "Prime non calculable : la corrélation implicite de l'indice n'est pas mesurable (composants sans options accessibles, ou source momentanément injoignable)."
                     : `Prime de dispersion = ρ implicite de ${index} − ρ réalisée du panier. Positive = le marché price la corrélation plus cher que celle observée.`}>
                     <div style={{ font: 'var(--type-data)', color: o.rhoSaturated ? 'var(--text-dim)' : (o.prime >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)') }}>
                       {o.rhoSaturated ? 'n.d.' : (o.prime >= 0 ? '+' : '') + o.prime.toFixed(1) + ' pts'}
@@ -670,16 +642,16 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
                       l'indice. La ρ implicite d'un sous-panier n'est pas une grandeur de
                       marché — la formule CBOE suppose que le panier EST l'indice. */}
                   <div style={{ textAlign: 'right' }} title={o.rhoSaturated
-                    ? "Ancre d'indice indisponible, et la corrélation implicite de ce panier bute sur les bornes de la formule. Aucune valeur fiable à afficher."
+                    ? "Corrélation implicite non mesurable : aucune valeur fiable à afficher."
                     : `Corrélation implicite de ${index} à ${duration} j (formule CBOE, IV vega-pondérées) — le prix de marché de la corrélation, et la référence de la prime ci-contre.`}>
                     <div style={{ font: 'var(--type-data)', color: o.rhoSaturated ? 'var(--text-dim)' : 'var(--accent-hover)' }}>
                       {o.rhoSaturated ? 'n.d.' : ((o.rhoImplRef != null ? o.rhoImplRef : o.rhoImpl) * 100).toFixed(0) + '%'}
                     </div>
                     <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>ρ implicite</div>
                   </div>
-                  <div style={{ textAlign: 'right' }} title="Score de dispersion du panier, pondéré par le vega de chaque nom.">
+                  <div style={{ textAlign: 'right' }} title="Score de dispersion moyen du panier, dans le modèle affiché.">
                     <div style={{ font: 'var(--type-data)', color: 'var(--text)' }}>{Math.round(o.avgScore)}</div>
-                    <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>Score vega</div>
+                    <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>Score moy.</div>
                   </div>
                   <div style={{ textAlign: 'right' }}>
                     <div style={{ font: 'var(--type-data)', color: 'var(--info)' }}>{o.rhoReal.toFixed(2)}</div>
@@ -711,19 +683,19 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
               {o.risk && (
                 <div style={{ padding: '12px 20px 16px', display: 'flex', flexDirection: 'column', gap: 10, borderTop: '1px solid var(--border-subtle)' }}>
                   <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline', font: 'var(--type-caption)', color: 'var(--text-muted)' }}>
-                    <span>Construction vega-neutre : <strong style={{ color: 'var(--text-soft)' }}>{o.risk.totalContracts}</strong> contrats long · 1 indice short</span>
+                    <span>Construction vega-neutre : <strong style={{ color: 'var(--text-soft)' }}>{o.risk.totalContracts}</strong> contrats long · {o.risk.nIndex} indice short</span>
                     <span>Vega net <strong style={{ color: Math.abs(o.risk.netVega) < 60 ? 'var(--pos-bright)' : 'var(--warn)' }}>{fmtS(o.risk.netVega)} {dxSym()}/1%</strong></span>
                     <span>Theta <strong style={{ color: 'var(--text-soft)' }}>{fmtS(o.risk.netTheta)} {dxSym()}/j</strong></span>
                     <span>Prime <strong style={{ color: o.risk.netPremium >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{fmtS(o.risk.netPremium)} {dxSym()}</strong></span>
                     {o.risk.edgeRisk != null && (
-                      <span>Edge/risque <strong style={{ color: o.risk.edgeRisk >= 1 ? 'var(--pos-bright)' : 'var(--warn)' }}>{o.risk.edgeRisk.toFixed(2)}×</strong></span>
+                      <span title="Gain du scénario « Dispersion réalisée » rapporté à la perte du scénario « Sell-off corrélé »">Gain / perte des scénarios <strong style={{ color: o.risk.edgeRisk >= 1 ? 'var(--pos-bright)' : 'var(--warn)' }}>{o.risk.edgeRisk.toFixed(2)}×</strong></span>
                     )}
                   </div>
                   {o.risk.cost && (
-                    <div title="Estimations : bid/ask ~2,5% de la prime brute, commissions ~0,65 $/jambe, marge short indice ~15% du notionnel." style={{ display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline', font: 'var(--type-caption)', color: 'var(--text-muted)' }}>
-                      <span>Débours net <strong style={{ color: 'var(--text-soft)' }}>{fmtS(o.risk.cost.netDebit)} {dxSym()}</strong></span>
-                      <span>Coût d'exécution est. <strong style={{ color: 'var(--warn)' }}>{fmtS(o.risk.cost.execCost)} {dxSym()}</strong></span>
-                      <span>Capital estimé <strong style={{ color: 'var(--text-soft)' }}>{fmtS(o.risk.cost.capitalEst)} {dxSym()}</strong></span>
+                    <div title="Exécution : fourchette bid/ask médiane 2022-2026 de chaque jambe, aller-retour, + commissions ~0,65 $/jambe. Capital : marge du short indice ~15 % du notionnel." style={{ display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'baseline', font: 'var(--type-caption)', color: 'var(--text-muted)' }}>
+                      <span>{o.risk.cost.netDebit >= 0 ? 'Débours net' : 'Encaissement net'} <strong style={{ color: 'var(--text-soft)' }}>{fmtS(Math.abs(o.risk.cost.netDebit)).slice(1)} {dxSym()}</strong></span>
+                      <span>Coût d'exécution est. <strong style={{ color: 'var(--warn)' }}>{o.risk.cost.execCost != null ? fmtS(-o.risk.cost.execCost) + ' ' + dxSym() : 'n.d.'}</strong></span>
+                      <span>Capital estimé <strong style={{ color: 'var(--text-soft)' }}>{fmtS(o.risk.cost.capitalEst).slice(1)} {dxSym()}</strong></span>
                     </div>
                   )}
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -737,12 +709,12 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
                 </div>
               )}
 
-              {/* ── Backtest historique (approché, à la demande) ── */}
+              {/* ── Prime de corrélation passée (à la demande) ── */}
               <div style={{ borderTop: '1px solid var(--border-subtle)' }}>
                 <button onClick={() => toggleBacktest(i, o)}
                   style={{ width: '100%', textAlign: 'left', padding: '10px 20px', background: 'transparent', border: 'none', cursor: 'pointer', font: '600 12px/1 var(--font-sans)', color: 'var(--text-soft)', display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ font: '700 11px/1 var(--font-mono)', color: 'var(--accent-hover)' }}>{bt[i] && bt[i].open ? '▾' : '▸'}</span>
-                  Backtest historique <span style={{ color: 'var(--text-dim)', fontWeight: 400 }}>· prime de corrélation capturée sur ~2 ans (approché)</span>
+                  Backtest historique <span style={{ color: 'var(--text-dim)', fontWeight: 400 }}>· corrélation implicite des options de l'époque − corrélation réalisée ensuite</span>
                 </button>
                 {bt[i] && bt[i].open && (
                   <div style={{ padding: '4px 20px 18px' }}>
@@ -760,23 +732,29 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
                             <BtChart pts={D.cumulative.map(c => c.cum)} />
                             <div style={{ display: 'flex', justifyContent: 'space-between', font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 4 }}>
                               <span>{D.cumulative[0] && D.cumulative[0].date}</span>
-                              <span>prime cumulée capturée (pts) · {D.n_windows} fenêtres de {D.horizon}j</span>
+                              <span>prime cumulée (pts) · {D.n_windows} entrées successives à {D.horizon} j</span>
                               <span>{D.cumulative[D.cumulative.length - 1] && D.cumulative[D.cumulative.length - 1].date}</span>
                             </div>
                           </div>
                           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(96px, 1fr))', gap: 8 }}>
                             {[
-                              { l: 'Réussite', v: st.hit_rate + '%', c: st.hit_rate >= 55 ? 'var(--pos-bright)' : st.hit_rate >= 45 ? 'var(--text)' : 'var(--neg-bright)', t: '% de fenêtres où la dispersion aurait payé (ρ implicite > ρ réalisée)' },
-                              { l: 'Prime moy.', v: fmtP(st.avg_edge) + ' pts', c: st.avg_edge >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)', t: 'prime de corrélation moyenne capturée par fenêtre' },
-                              { l: 'Cumul', v: fmtP(st.cum_edge) + ' pts', c: st.cum_edge >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)', t: 'somme des primes capturées sur toute la période' },
-                              { l: 'Meilleure', v: fmtP(st.best) + ' pts', c: 'var(--text-soft)', t: 'meilleure fenêtre' },
-                              { l: 'Pire', v: fmtP(st.worst) + ' pts', c: 'var(--text-soft)', t: 'pire fenêtre' },
+                              { l: 'Réussite', v: st.hit_rate + '%', c: 'var(--text)', t: "part des entrées où la corrélation réalisée est restée sous l'implicite" },
+                              { l: 'Prime moy.', v: `${fmtP(st.avg_edge)} ± ${st.margin.toFixed(1)} pts`, c: Math.abs(st.avg_edge) <= st.margin ? 'var(--text)' : st.avg_edge > 0 ? 'var(--pos-bright)' : 'var(--neg-bright)', t: "moyenne par entrée, avec sa marge d'erreur à 95 %" },
+                              { l: 'Meilleure', v: fmtP(st.best) + ' pts', c: 'var(--text-soft)', t: 'meilleure entrée' },
+                              { l: 'Pire', v: fmtP(st.worst) + ' pts', c: 'var(--text-soft)', t: 'pire entrée' },
                             ].map(m => (
                               <div key={m.l} title={m.t} style={{ padding: '8px 10px', borderRadius: 'var(--radius)', background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
                                 <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)' }}>{m.l}</div>
                                 <div style={{ font: 'var(--type-data-sm)', color: m.c, marginTop: 2 }}>{m.v}</div>
                               </div>
                             ))}
+                          </div>
+                          <div style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>
+                            {Math.abs(st.avg_edge) <= st.margin
+                              ? `Prime moyenne indiscernable de zéro : ${fmtP(st.avg_edge)} pts, pour une marge d'erreur de ${st.margin.toFixed(1)} pts sur ${D.n_windows} entrées.`
+                              : st.avg_edge > 0
+                                ? `Sur cette période, le marché a fait payer la corrélation de ce panier plus cher qu'elle ne s'est réalisée : ${fmtP(st.avg_edge)} ± ${st.margin.toFixed(1)} pts en moyenne.`
+                                : `Sur cette période, ce panier s'est corrélé davantage que ce que price l'indice : ${fmtP(st.avg_edge)} ± ${st.margin.toFixed(1)} pts en moyenne.`}
                           </div>
                           {/* ── Backtest filtré par signal (corrélation chère) ── */}
                           {(() => {
@@ -785,7 +763,10 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
                             const thr = bt[i].thr != null ? bt[i].thr : 60;
                             const always = btStatsOf(scored.map(w => w.edge));
                             const filtered = btStatsOf(scored.filter(w => w.pct >= thr).map(w => w.edge));
-                            const better = filtered.n > 0 && filtered.avg > always.avg;
+                            // L'écart ne compte que face à son propre bruit : filtre contre reste des entrées.
+                            const rest = btStatsOf(scored.filter(w => w.pct < thr).map(w => w.edge));
+                            const gapAvg = filtered.avg - rest.avg, gapMargin = 2 * Math.sqrt(filtered.se ** 2 + rest.se ** 2);
+                            const testable = filtered.n > 1 && rest.n > 1, better = testable && gapAvg > gapMargin;
                             const cell = (l, v, c) => (
                               <div><div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>{l}</div>
                                 <div style={{ font: 'var(--type-data-sm)', color: c || 'var(--text-soft)', marginTop: 2 }}>{v}</div></div>
@@ -795,9 +776,8 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
                                 <div style={{ font: '600 12px/1 var(--font-sans)', color: hero ? 'var(--accent-hover)' : 'var(--text-muted)', marginBottom: 10 }}>{title}</div>
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                                   {cell('Fenêtres', s.n)}
-                                  {cell('Réussite', s.hit + '%', s.hit >= 55 ? 'var(--pos-bright)' : 'var(--text)')}
-                                  {cell('Prime moy.', fmtP(s.avg) + ' pts', s.avg >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)')}
-                                  {cell('Cumul', fmtP(s.cum) + ' pts', s.cum >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)')}
+                                  {cell('Réussite', s.n ? s.hit + '%' : '—')}
+                                  {cell('Prime moy.', s.n ? fmtP(s.avg) + ' pts' : '—', !s.n ? null : s.avg >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)')}
                                 </div>
                               </div>
                             );
@@ -817,11 +797,12 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
                                 </div>
                                 <div style={{ font: 'var(--type-caption)', color: better ? 'var(--pos-bright)' : 'var(--text-dim)', lineHeight: 1.5 }}>
                                   {filtered.n === 0
-                                    ? 'Aucune fenêtre au-dessus de ce seuil — baissez le percentile.'
+                                    ? 'Aucune entrée au-dessus de ce seuil — baissez le percentile.'
+                                    : !testable ? 'Trop peu d\'entrées pour comparer.'
                                     : better
-                                      ? `✓ Entrer seulement quand la corrélation est chère améliore la prime moyenne par fenêtre (${fmtP(always.avg)} → ${fmtP(filtered.avg)} pts) : le signal a un edge.`
-                                      : 'À ce seuil, le filtre n\'améliore pas la prime moyenne — essayez un autre percentile.'}
-                                  {' '}<span style={{ color: 'var(--text-dim)' }}>Walk-forward (rang vs passé, sans look-ahead), sur ~2 ans.</span>
+                                      ? `Entrer quand la corrélation est chère a rapporté ${fmtP(gapAvg)} pts de plus par entrée, au-delà de la marge d'erreur (± ${gapMargin.toFixed(1)} pts). C'est le passé de ce panier, pas une garantie.`
+                                      : `Écart de ${fmtP(gapAvg)} pts avec les autres entrées, dans la marge d'erreur (± ${gapMargin.toFixed(1)} pts) : rien ne montre que ce filtre aide.`}
+                                  {' '}<span style={{ color: 'var(--text-dim)' }}>Rang calculé sur le seul passé connu à chaque date.</span>
                                 </div>
                               </div>
                             );
@@ -830,8 +811,8 @@ function OpportunityFinder({ onNav, lists, addToast, pro, mode }) {
                             <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>Sans historique exploitable : {D.skipped.join(', ')}</div>
                           )}
                           <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', lineHeight: 1.5 }}>
-                            <strong style={{ color: 'var(--text-muted)' }}>Approximation.</strong> Prime capturée = ρ implicite à l'entrée (VIX/HV) − ρ réalisée sur la période, sur prix historiques uniquement.
-                            Ce n'est <strong>pas</strong> un P&L d'options réel (hors primes exactes, coûts d'exécution, theta) — un indicateur de l'edge structurel de la dispersion, à titre indicatif.
+                            <strong style={{ color: 'var(--text-muted)' }}>Lecture.</strong> Prime = corrélation implicite de {index}, lue sur les options cotées à la date d'entrée, moins la corrélation que ce panier a réalisée jusqu'à l'échéance. Entrées du {D.history.from} au {D.history.to}, sans recouvrement ; les 60 dernières séances, qui ont servi à choisir le panier, sont exclues.
+                            Ce n'est <strong>pas</strong> un P&L : ni primes exactes, ni coûts d'exécution, ni volatilité propre des titres.
                           </div>
                         </div>
                       );

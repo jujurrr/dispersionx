@@ -109,7 +109,14 @@ function Lists({ onNav, onListsChange, addToast }) {
   // ── Partage ── (modale réutilisable window.ShareDialog)
   function openShare(list, e) { e && e.stopPropagation(); setShareFor(list); }
 
-  const scoreColor = (s) => s >= 70 ? 'var(--pos-bright)' : s >= 50 ? 'var(--warn)' : 'var(--neg-bright)';
+  // Score moyen du jour, dans le modèle affiché (celui enregistré à l'ajout datait).
+  const avgOf = (l) => (window.DXStore && window.DXStore.listScore ? window.DXStore.listScore(l) : null);
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => {
+    const onUpd = () => setTick(t => t + 1);
+    window.addEventListener('dx-index-update', onUpd);
+    return () => window.removeEventListener('dx-index-update', onUpd);
+  }, []);
 
   // ── Vue (grille / groupes / chronologique) — préférence mémorisée. ──
   const [view, setView] = React.useState(() => { try { return localStorage.getItem('dx-lists-view') || 'grid'; } catch { return 'grid'; } });
@@ -171,7 +178,7 @@ function Lists({ onNav, onListsChange, addToast }) {
           {list.description && <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 3 }}>{list.description}</div>}
         </div>
         <div style={{ textAlign: 'right', flexShrink: 0 }}>
-          <div style={{ font: '700 20px/1 var(--font-mono)', color: scoreColor(list.avg_score) }}>{list.avg_score}</div>
+          <div style={{ font: '700 20px/1 var(--font-mono)', color: window.scoreInk(avgOf(list)) }}>{avgOf(list) ?? '···'}</div>
           <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 2 }}>score moy.</div>
         </div>
       </div>
@@ -426,7 +433,7 @@ function Lists({ onNav, onListsChange, addToast }) {
                       onMouseLeave={e => { e.currentTarget.querySelector('[data-row]').style.background = 'var(--bg-card)'; }}>
                       {/* Colonne frise : puce + trait */}
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: 14, flexShrink: 0 }}>
-                        <span style={{ width: 10, height: 10, borderRadius: '50%', marginTop: 16, background: scoreColor(list.avg_score), border: '2px solid var(--bg-base)', boxShadow: '0 0 0 2px var(--border)' }} />
+                        <span style={{ width: 10, height: 10, borderRadius: '50%', marginTop: 16, background: window.scoreInk(avgOf(list)), border: '2px solid var(--bg-base)', boxShadow: '0 0 0 2px var(--border)' }} />
                         <span style={{ flex: 1, width: 2, background: 'var(--border-subtle)', marginTop: 2 }} />
                       </div>
                       {/* Contenu */}
@@ -439,7 +446,7 @@ function Lists({ onNav, onListsChange, addToast }) {
                           <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 3 }}>{list.index_symbol} · {list.n_items} actions</div>
                         </div>
                         <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                          <div style={{ font: '700 17px/1 var(--font-mono)', color: scoreColor(list.avg_score) }}>{list.avg_score}</div>
+                          <div style={{ font: '700 17px/1 var(--font-mono)', color: window.scoreInk(avgOf(list)) }}>{avgOf(list) ?? '···'}</div>
                           <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 2 }}>score</div>
                         </div>
                         {rowActions(list)}

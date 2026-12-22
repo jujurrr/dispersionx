@@ -32,16 +32,13 @@
   // une fausse. Ne mord jamais sur un indice complet — c'est un garde-fou, pas
   // un aiguillage.
   const MIN_ANCHOR_NAMES = 12;
-  // Seuils du BADGE ALT (FORT/MODÉRÉ/FAIBLE). Le score ALT est un PERCENTILE → le seuil = le
-  // pourcentage : {90,65} = 10 % de FORT, 25 % de MODÉRÉ, 65 % de FAIBLE. N'affecte QUE la couleur du
-  // badge (pas le score ni le tri du chercheur). Doit rester aligné avec auto-score.js (score_thresholds).
-  const ALT_TH = { fort: 90, mod: 65 };
+  const { thresholds, signalOf, colorOf, recommendation } = window.DXScoreModel;   // seuils et textes : source unique
 
   const state = {
     started: false,
     indices: null,
     progress: { queued: 0, done: 0 },
-    // symbol -> { index, snap, components, quotes, scores:{dur:{ticker:score}}, scoring:{dur:bool}, loaded, loading }
+    // symbol -> { index, snap, components, quotes, results:{dur:{ticker:réponse auto-score}}, altDetail:{dur:{ticker:rang}}, scoring:{dur:bool}, loaded, loading }
     data: {},
     // Modèle de SCORE affiché (V2 ou ALT), choisi par l'utilisateur (persistant, localStorage).
     // null = suivre le flag serveur (envModel). La bascule est PUREMENT une vue : le store calcule
@@ -72,7 +69,7 @@
     if (!state.data[symbol]) {
       state.data[symbol] = {
         index: null, snap: null, components: [], quotes: {},
-        scores: {}, scoring: {}, loaded: false, loading: false,
+        results: {}, altDetail: {}, scoring: {}, loaded: false, loading: false,
       };
     }
     return state.data[symbol];
@@ -107,13 +104,16 @@
         d.index = idx;
         d.snap = snap;
         d.components = comps || [];
-        d.loaded = true;
+        // Sans composition, l'indice n'est PAS chargé : la prochaine visite réessaie, au lieu de
+        // figer un écran vide pour toute la session.
+        d.loaded = d.components.length > 0;
         emitIndex(symbol);
         loadQuotes(symbol);
       } catch {
         /* l'appelant retombera sur un état vide */
       } finally {
         d.loading = false;
+        if (!d.loaded) d._loadPromise = null;
       }
       return d;
     })();
@@ -208,14 +208,14 @@
 
   async function _scoreIndexRun(symbol, dur) {
     const d = state.data[symbol];
-    if (!d.scores[dur]) d.scores[dur] = {};
-    const scores = d.scores[dur];
+    if (!d.results[dur]) d.results[dur] = {};
+    const results = d.results[dur];
 
     /* Raccourci « tout est déjà scoré » — MAIS pas quand les scores en place ont
        été calculés sans la vraie ancre. Sinon l'indice sortait ici avant même
        d'atteindre la logique de réessai, et restait figé sur le repli 0,65 pour
        toujours : le correctif du réessai n'aurait jamais été atteint. */
-    const pending = d.components.map(c => c.ticker).filter(t => scores[t] == null);
+    const pending = d.components.map(c => c.ticker).filter(t => !results[t]);
     if (!pending.length && !(d.rhoImplFallback && d.rhoImplFallback[dur])) {
       d.scoring[dur] = false; emitIndex(symbol); return;
     }
@@ -235,17 +235,17 @@
        exactement ce qui rendait les scores incohérents d'un indice à l'autre. */
     if (rhoImpl != null && d.rhoImplFallback[dur]) {
       d.rhoImplFallback[dur] = false;
-      // Vidage SUR PLACE : `scores` est une référence prise plus haut. Réaffecter
-      // `d.scores[dur] = {}` laisserait cette référence sur l'ancien objet, et le
+      // Vidage SUR PLACE : `results` est une référence prise plus haut. Réaffecter
+      // `d.results[dur] = {}` laisserait cette référence sur l'ancien objet, et le
       // recalcul ne se déclencherait jamais — le correctif serait inopérant sans
       // que rien ne le signale.
-      for (const k of Object.keys(scores)) delete scores[k];
+      for (const k of Object.keys(results)) delete results[k];
     }
     // Scores calculés sans ancre : marqués comme provisoires, à refaire.
     if (rhoImpl == null) d.rhoImplFallback[dur] = true;
 
     // Recalculé APRÈS l'ancre : le nettoyage ci-dessus a pu vider les scores.
-    const tickers = d.components.map(c => c.ticker).filter(t => scores[t] == null);
+    const tickers = d.components.map(c => c.ticker).filter(t => !results[t]);
     if (!tickers.length) { d.scoring[dur] = false; emitIndex(symbol); return; }
 
     queue(tickers.length);
@@ -253,31 +253,10 @@
       await Promise.allSettled(tickers.slice(i, i + SCORE_BATCH).map(async t => {
         try {
           const r = await DXApi.autoScore(symbol, t, dur, false, rhoImpl);
-          const sc = r?.scoring?.score;
-          if (sc != null) scores[t] = sc;
-          // Score V2 EXPLICITE (toujours renvoyé par le serveur) : base de la VUE V2, indépendante
-          // du flag serveur → permet la bascule V2/ALT côté client sans re-scorer.
-          if (r?.scoring?.score_v2 != null) {
-            if (!d.scoreV2) d.scoreV2 = {};
-            if (!d.scoreV2[dur]) d.scoreV2[dur] = {};
-            d.scoreV2[dur][t] = r.scoring.score_v2;
-          }
-          /* Ingrédients du modèle ALT (« vol idio réalisée − coût »). Le score ALT est
-             CROSS-SECTIONNEL (rang du titre dans l'indice) → on collecte ici les ingrédients
-             bruts et on calcule le vrai score APRÈS la passe, quand tout l'univers est connu. */
-          if (r?.scoring?.alt_idio != null && r?.scoring?.alt_cost != null) {
-            if (!d.altParts) d.altParts = {};
-            if (!d.altParts[dur]) d.altParts[dur] = {};
-            d.altParts[dur][t] = { idio: r.scoring.alt_idio, cost: r.scoring.alt_cost };
-          }
-          /* Modèle de score ACTIF + ses seuils, tels que le serveur les renvoie.
-             Sans ça, les écrans qui raisonnent sur le NIVEAU d'un score (et pas
-             seulement sur son classement) codent en dur l'échelle de V1 : sous V2
-             la distribution est tout autre (médiane 5 contre 46) et leurs
-             constantes deviennent fausses sans que rien ne le signale. */
-          if (!d.scoreModel) d.scoreModel = {};
-          if (!d.scoreModel[dur] && r?.scoring?.score_thresholds) {
-            d.scoreModel[dur] = { model: r.scoring.score_model || 'V1', thresholds: r.scoring.score_thresholds };
+          // Réponse COMPLÈTE : score V1, score V2, ingrédients ALT et données (IV, HV, ρ, résultats).
+          // Changer de modèle affiché ne re-score rien, et tous les écrans lisent les mêmes chiffres.
+          if (r?.scoring) {
+            results[t] = r;
             // Modèle ACTIF côté serveur (flag) = défaut de vue pour un visiteur sans préférence.
             if (state.envModel == null) state.envModel = r.scoring.score_model || 'V1';
           }
@@ -296,19 +275,59 @@
     emitIndex(symbol);
   }
 
-  /* Calcule le score ALT (js/lib/alt-score.js) sur l'univers déjà scoré et le range dans
-     d.altDetail[dur]. On calcule TOUJOURS (indépendamment du flag serveur) pour que la vue puisse
-     basculer V2 ↔ ALT côté client sans rien re-scorer. N'écrase PAS `scores` (base V2) : getScores
-     choisit V2 ou ALT selon le modèle de VUE. Seuils ALT = percentiles fixes {80,50}. */
+  // Ingrédients du modèle ALT (vol idio réalisée, coût) des titres déjà notés de l'indice.
+  function altParts(d, dur) {
+    const out = {};
+    for (const [t, { scoring: s }] of Object.entries((d && d.results[dur]) || {})) {
+      if (s.alt_idio != null && s.alt_cost != null) out[t] = { idio: s.alt_idio, cost: s.alt_cost };
+    }
+    return out;
+  }
+  /* Range l'univers déjà scoré selon ALT (js/lib/alt-score.js) dans d.altDetail[dur]. Calculé quel
+     que soit le modèle serveur → la vue bascule V2 ↔ ALT sans rien re-scorer. */
   function applyAltScores(d, dur) {
-    const parts = d.altParts && d.altParts[dur];
-    const AS = (typeof window !== 'undefined' && window.DXAltScore) || (typeof globalThis !== 'undefined' && globalThis.DXAltScore);
-    if (!parts || !AS) return;
-    const alt = AS.altScores(parts);
-    if (!Object.keys(alt).length) return;
-    if (!d.altDetail) d.altDetail = {};
-    d.altDetail[dur] = alt;
-    for (const t of Object.keys(alt)) alt[t].signal = alt[t].score >= ALT_TH.fort ? 'FORT' : alt[t].score >= ALT_TH.mod ? 'MODÉRÉ' : 'FAIBLE';
+    if (window.DXAltScore) d.altDetail[dur] = window.DXAltScore.altScores(altParts(d, dur));
+  }
+
+  /* ── LE score affiché ─────────────────────────────────────────────
+     Porte d'entrée UNIQUE de tous les écrans : score, badge, couleur et texte sortent du même
+     modèle. `result` = réponse d'auto-score d'un titre hors indice (sinon lue ici ou en cache).
+       → { score, signal, color, model, alt, recommendation, result }, ou null si non noté.
+     En ALT le score est un rang dans l'indice : tant que l'indice n'est pas noté, `score` vaut null
+     (« rang en cours »), jamais le score d'un autre modèle à sa place. */
+  function scoreOf(symbol, ticker, dur, result) {
+    dur = dur || PRELOAD_DUR;
+    const d = state.data[symbol];
+    const r = result || (d && d.results[dur] && d.results[dur][ticker])
+      || (window.DXApi && DXApi.getCachedResult && DXApi.getCachedResult(symbol, ticker, dur));
+    const s = r && r.scoring;
+    if (!s) return null;
+    const model = viewModel();
+    let score = null, alt = null;
+    if (model === 'ALT') {
+      alt = (d && d.altDetail[dur] && d.altDetail[dur][ticker])
+        || (d && window.DXAltScore ? window.DXAltScore.altRankOf(altParts(d, dur), { idio: s.alt_idio, cost: s.alt_cost }) : null);
+      score = alt ? alt.score : null;
+    } else {
+      score = (model === 'V2' ? s.score_v2 : s.score_v1) ?? (s.score_model == null || s.score_model === model ? s.score : null) ?? null;
+    }
+    const signal = signalOf(score, model);
+    return { score, signal, color: colorOf(signal), model, alt, result: r,
+      recommendation: recommendation({ model, score, rho: s.rho_real_expected, rhoImpl: s.rho_implicit_final,
+        rhoImplReal: s.rho_impl_source === 'basket_cboe', ivRank: r.stock?.iv_rank?.iv_rank, idio: s.alt_idio, cost: s.alt_cost }) };
+  }
+  // Score moyen d'une liste dans le modèle affiché, sur ses titres déjà notés. null si aucun.
+  function listScore(list, dur) {
+    const v = ((list && list.items) || []).map(i => scoreOf(list.index_symbol, i.ticker, dur)).filter(x => x && x.score != null);
+    return v.length ? Math.round(v.reduce((a, x) => a + x.score, 0) / v.length) : null;
+  }
+
+  // Panier sur lequel se mesure la corrélation RÉALISÉE d'un indice : ses 20 plus gros poids.
+  // Miroir de realizedBasket (api/_lib/implied-corr.js) → Dashboard, baromètre et Correlation Lab
+  // soustraient la même ρ réalisée.
+  function realizedBasket(symbol) {
+    const c = ((state.data[symbol] && state.data[symbol].components) || []).filter(x => x.ticker);
+    return c.slice().sort((a, b) => (b.weight || 0) - (a.weight || 0)).slice(0, 20).map(x => x.ticker);
   }
 
   /* ── Préchargement complet au démarrage ──────────────────────── */
@@ -339,25 +358,24 @@
     loadQuotes,
     refreshQuotes,
     getIndexData: (symbol) => state.data[symbol] || null,
-    // Scores du modèle de VUE courant : rang ALT (percentile) si vue ALT, sinon score V2. Repli sur
-    // V2 si ALT pas encore calculé. Utilisé par les tableaux ET le finder → tout suit la vue choisie.
+    // Scores { ticker: score } du modèle affiché, pour toute la table d'un indice.
     getScores: (symbol, dur) => {
-      const d = state.data[symbol]; if (!d) return {};
       dur = dur || PRELOAD_DUR;
-      const vm = viewModel();
-      if (vm === 'ALT') {
-        const a = d.altDetail && d.altDetail[dur];
-        if (a && Object.keys(a).length) { const m = {}; for (const t in a) m[t] = a[t].score; return m; }
-        // ALT pas encore calculé → repli sur V2 (bref, à peine le temps du 1er lot).
-      }
-      if (vm === 'V2') return (d.scoreV2 && d.scoreV2[dur]) || d.scores[dur] || {};
-      return d.scores[dur] || {};   // V1 (ou repli) : score serveur actif
+      const m = {}, d = state.data[symbol];
+      for (const t of Object.keys((d && d.results[dur]) || {})) { const x = scoreOf(symbol, t, dur); if (x && x.score != null) m[t] = x.score; }
+      return m;
     },
+    scoreOf, listScore, realizedBasket,
     // Lecture SYNCHRONE de l'ancre déjà résolue (null si pas encore calculée) —
     // pour les chemins qui ne peuvent pas attendre (clé de cache, rendu).
     getRhoImpl: (symbol, dur) => {
       const d = state.data[symbol];
       return (d && d.rhoImpl && d.rhoImpl[dur || PRELOAD_DUR] != null) ? d.rhoImpl[dur || PRELOAD_DUR] : null;
+    },
+    // Détail de l'ancre résolue (vol d'indice, termes du panier, couverture) ou null.
+    getAnchor: (symbol, dur) => {
+      const d = state.data[symbol];
+      return (d && d.rhoImplMeta && d.rhoImplMeta[dur || PRELOAD_DUR]) || null;
     },
     // Résolution ASYNCHRONE de l'ancre canonique (charge l'indice au besoin).
     // À utiliser par tout écran qui s'apprête à scorer : c'est ce qui garantit
@@ -370,11 +388,7 @@
     // les seuils de V1 = comportement historique, non-cassant.
     // Modèle de VUE + ses seuils (pour l'oppScaler du finder et les badges). Suit le choix utilisateur,
     // pas le flag serveur — c'est ce qui permet la bascule à chaud.
-    getScoreModel: (symbol, dur) => {
-      const vm = viewModel();
-      const TH = vm === 'ALT' ? { fort: ALT_TH.fort, mod: ALT_TH.mod } : vm === 'V2' ? { fort: 62, mod: 19 } : { fort: 75, mod: 55 };
-      return { model: vm, thresholds: TH };
-    },
+    getScoreModel: () => ({ model: viewModel(), thresholds: thresholds(viewModel()) }),
     // Modèle de vue courant ('V2' | 'ALT') + bascule (persistante, re-rend toutes les surfaces).
     getViewModel: () => viewModel(),
     setViewModel: (m) => {
@@ -384,23 +398,12 @@
       Object.keys(state.data).forEach(sym => emitIndex(sym));   // tableaux + finder re-render
       window.dispatchEvent(new CustomEvent('dx-score-view-changed', { detail: { model: m } }));
     },
-    // Détail du score ALT (idio, coût, z, percentile, signal) d'un titre DANS le contexte de son
-    // indice — pour le ScoreModal. null hors modèle ALT / hors contexte d'indice (le score ALT est
-    // cross-sectionnel, il n'existe pas pour une action isolée).
-    getAltDetail: (symbol, ticker, dur) => {
-      const d = state.data[symbol];
-      const a = d && d.altDetail && d.altDetail[dur || PRELOAD_DUR];
-      return (a && a[ticker]) || null;
-    },
     // Moyennes d'indice des ingrédients ALT BRUTS (idio réalisée, coût d'exécution), sur l'univers
     // scoré de l'indice. Sert à COMPARER des indices entre eux (altIndexRanks) : le percentile ALT
     // d'un titre est intra-indice → sa moyenne vaut ~50 pour tout indice, alors que l'arête brute
     // (idio − coût) est absolue et comparable. null si l'indice n'a pas encore d'ingrédients ALT.
     getAltMeans: (symbol, dur) => {
-      const d = state.data[symbol];
-      const parts = d && d.altParts && d.altParts[dur || PRELOAD_DUR];
-      if (!parts) return null;
-      const names = Object.keys(parts).filter(t => parts[t] && Number.isFinite(parts[t].idio) && Number.isFinite(parts[t].cost));
+      const parts = altParts(state.data[symbol], dur || PRELOAD_DUR), names = Object.keys(parts);
       if (!names.length) return null;
       let si = 0, sc = 0;
       for (const t of names) { si += parts[t].idio; sc += parts[t].cost; }

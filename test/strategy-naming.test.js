@@ -23,7 +23,6 @@ function loadApi() {
     localStorage,
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
     CustomEvent: class { constructor(t) { this.type = t; } },
-    DXMock: { strategy: {} },
   };
   win.window = win;
   const ctx = vm.createContext({

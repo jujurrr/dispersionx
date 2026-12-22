@@ -20,7 +20,6 @@ function loadApi() {
     location: { origin: 'http://localhost' }, localStorage,
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
     CustomEvent: class { constructor(t) { this.type = t; } },
-    DXMock: { strategy: {} },
     // Vrai calcul de DTE : un stub constant masquerait la logique de date
     // (et donc la priorité de l'alerte « échéance courte » sur celle de structure).
     DXExpiry: { dteTo: iso => Math.ceil((new Date(iso + 'T00:00:00').getTime() - Date.now()) / 86400000), fmtExpiry: d => d },

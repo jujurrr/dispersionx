@@ -1,151 +1,52 @@
 // POST /api/correlation/matrix
-// Body: { tickers: string[], index: string, days?: number }
-// Calcule la matrice de corrélation réalisée depuis Yahoo Finance + ρ implicite via VIX
+// Body: { tickers: string[], index: string, days?: number, history?: boolean }
+// Corrélation RÉALISÉE d'un panier : matrice de paires sur les `days` dernières séances, moyenne, et
+// (history:true) son évolution hebdomadaire sur un an, avec en regard la corrélation implicite réelle
+// de l'indice aux mêmes dates quand elle existe. L'implicite du JOUR n'est pas ici : c'est l'ancre
+// de /api/correlation/implied.
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
+import { fetchSeriesSmart } from '../_lib/market-data.js';
+import { returnsGrid, gridCorrelation, averagePairCorrelation } from '../_lib/dispersion-math.js';
+import { impliedCorrHistory, mapLimit } from '../_lib/implied-corr.js';
 
-import { proxyEtf } from '../_lib/proxy-scale.js';
-import { impliedCorrelation, pearson } from '../_lib/dispersion-math.js';
-
-async function fetchCloses(symbol, days) {
-  // Actions à classes US : Yahoo veut un tiret (BRK.B → BRK-B). Les suffixes
-  // de place (2 lettres : .PA, .DE) sont conservés tels quels.
-  const yh = symbol.replace(/\.([A-Z])$/, '-$1');
-  const range = days <= 35 ? '2mo' : days <= 90 ? '4mo' : '6mo';
-  const r = await fetch(
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yh)}?interval=1d&range=${range}`,
-    { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(8000) }
-  );
-  if (!r.ok) return null;
-  const closes = (await r.json())?.chart?.result?.[0]?.indicators?.quote?.[0]?.close || [];
-  return closes.filter(c => c != null && isFinite(c) && c > 0);
-}
-
-function logReturns(closes) {
-  const r = [];
-  for (let i = 1; i < closes.length; i++) r.push(Math.log(closes[i] / closes[i - 1]));
-  return r;
-}
-
-// pearson : corrélation réalisée canonique (importée de dispersion-math.js).
-
-// Volatilité historique annualisée (décimal, ex: 0.25 = 25%)
-function computeHV(rets, window = 30) {
-  if (!rets || rets.length < 5) return null;
-  const slice = rets.slice(-Math.min(window, rets.length));
-  const m = slice.reduce((a, b) => a + b, 0) / slice.length;
-  const v = slice.reduce((a, b) => a + (b - m) ** 2, 0) / (slice.length - 1);
-  return Math.sqrt(v * 252);
-}
-
-// ρ implicite : formule CBOE canonique (impliedCorrelation de dispersion-math.js)
-// à partir de σ_indice (VIX ou HV×1.30) et des HV de chaque composant. Remplace
-// l'ancien raccourci (σ_indice/σ̄_comp)² qui ignorait le nombre d'actions.
+const r3 = x => Number(x.toFixed(3));
 
 export default async (req) => {
   if (!allow(req, { limit: 120, windowMs: 10000 })) return tooMany();
   let body = {};
   try { body = await req.json(); } catch {}
-
-  const tickers  = (body.tickers || []).map(s => String(s).toUpperCase()).slice(0, 25);
-  const indexSym = (body.index || 'SPX').toUpperCase();
-  const days     = Math.min(Number(body.days) || 60, 120);
+  const tickers = [...new Set((body.tickers || []).map(s => String(s).toUpperCase()))].slice(0, 25);
+  const index = String(body.index || 'SPX').toUpperCase();
+  const days  = Math.max(20, Math.min(Number(body.days) || 60, 120));   // séances de bourse
   if (tickers.length < 2) return Response.json({ error: 'need_2_tickers' }, { status: 400 });
 
-  const idxEtf = proxyEtf(indexSym);
-
-  // Indice de vol implicite (VIX / VXN)
-  const VOL_TICKER = { SPX: '^VIX', NDX: '^VXN', DJI: '^VIX' };
-  const vixSym = VOL_TICKER[indexSym] || null;
-
-  const priceSyms = [...tickers, idxEtf];
-  const fetchSyms = vixSym ? [...priceSyms, vixSym] : priceSyms;
-  const fetched   = await Promise.allSettled(fetchSyms.map(s => fetchCloses(s, days)));
-
-  const closesRaw = {};
-  const rets = {};
-  fetchSyms.forEach((s, i) => {
-    const closes = fetched[i].status === 'fulfilled' ? fetched[i].value : null;
-    closesRaw[s] = closes || [];
-    if (s !== vixSym) {
-      rets[s] = closes && closes.length >= 10 ? logReturns(closes) : null;
-    }
-  });
-
-  // Closes VIX brutes (valeur = % vol annualisé directement, ex: 17.5 = 17.5%)
-  const vixCloses = vixSym ? closesRaw[vixSym] : null;
-  const lastVix   = vixCloses && vixCloses.length > 0 ? vixCloses[vixCloses.length - 1] / 100 : null;
-
-  const valid = tickers.filter(t => rets[t]);
+  const series = await mapLimit(tickers, 12, t => fetchSeriesSmart(t, body.history ? 330 : days + 70).catch(() => null));
+  const valid = tickers.filter((t, i) => series[i] && series[i].length > days * 0.7);
   if (valid.length < 2) return Response.json({ error: 'no_price_data' }, { status: 502 });
 
-  // ── Matrice Pearson N×N ───────────────────────────────────────────
-  const n = valid.length;
-  const matrix = valid.map((ti, i) =>
-    valid.map((tj, j) => {
-      if (i === j) return 1;
-      const c = pearson(rets[ti], rets[tj]);
-      return c !== null ? Number(c.toFixed(3)) : 0;
-    })
-  );
+  const grid = returnsGrid(series.filter((s, i) => valid.includes(tickers[i])));
+  const last = grid.dates.length - 1, rho = (to) => averagePairCorrelation(grid, to - days + 1, to);
+  const real = rho(last);
+  if (real == null) return Response.json({ error: 'no_price_data' }, { status: 502 });
 
-  let rhoSum = 0, rhoCount = 0;
-  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) { rhoSum += matrix[i][j]; rhoCount++; }
-  const rhoReal = rhoCount > 0 ? rhoSum / rhoCount : 0;
-
-  // ── ρ implicite via formule de dispersion ─────────────────────────
-  const hvIdx = rets[idxEtf] ? computeHV(rets[idxEtf]) : null;
-  const sigmaIdxImpl = lastVix ?? (hvIdx ? hvIdx * 1.30 : null);
-
-  const hvComps = valid.map(t => computeHV(rets[t])).filter(v => v != null);
-  // σ composants ≈ HV × 1.08 (proxy implicite, cohérent avec σ_indice implicite).
-  const rhoImpl = impliedCorrelation(sigmaIdxImpl, hvComps.map(s => ({ w: 1, sigma: s * 1.08 })))
-    ?? Math.min(0.92, rhoReal + 0.08);
-
-  // ── Historique rolling : 8 fenêtres de ~12j ──────────────────────
-  const minLen = Math.min(...valid.map(t => rets[t].length));
-  const history = Array.from({ length: 8 }, (_, w) => {
-    const wIdx  = 7 - w;
-    const end   = Math.max(10, minLen - wIdx * 5);
-    const start = Math.max(0, end - 12);
-    const label = wIdx === 0 ? 'Auj.' : `J-${wIdx * 5}`;
-
-    if (end - start < 4) return { d: label, real: Number(rhoReal.toFixed(3)), impl: Number(rhoImpl.toFixed(3)) };
-
-    let wSum = 0, wCnt = 0;
-    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
-      const c = pearson(rets[valid[i]].slice(start, end), rets[valid[j]].slice(start, end));
-      if (c !== null) { wSum += c; wCnt++; }
+  let history = [];
+  if (body.history) {
+    const impl = await impliedCorrHistory(index);
+    for (let t = last; t >= days && history.length < 52; t -= 5) {
+      const d = grid.dates[t], r = rho(t);
+      const i = impl && impl.filter(p => p.d <= d).at(-1);
+      if (r != null) history.push({ d, real: r3(r), impl: i && Date.parse(d) - Date.parse(i.d) <= 9 * 86400000 ? i.rho : null });
     }
-    const wRho = wCnt > 0 ? wSum / wCnt : rhoReal;
-
-    const wVixSlice = vixCloses && vixCloses.length > end ? vixCloses.slice(start, end) : null;
-    const wVixAvg   = wVixSlice && wVixSlice.length > 0
-      ? wVixSlice.reduce((a, b) => a + b, 0) / wVixSlice.length / 100
-      : null;
-    const wHvIdx    = rets[idxEtf] ? computeHV(rets[idxEtf].slice(start, end), end - start) : null;
-    const wSigmaIdx = wVixAvg ?? (wHvIdx ? wHvIdx * 1.30 : null);
-
-    const wHvComps   = valid.map(t => computeHV(rets[t].slice(start, end), end - start)).filter(v => v != null);
-    const wRhoImpl = Number((impliedCorrelation(wSigmaIdx, wHvComps.map(s => ({ w: 1, sigma: s * 1.08 }))) ?? Math.min(0.92, wRho + 0.06)).toFixed(3));
-
-    return { d: label, real: Number(wRho.toFixed(3)), impl: Number(wRhoImpl.toFixed(3)) };
-  });
-
-  const prime = (rhoImpl - rhoReal) * 100;
+    history.reverse();
+  }
 
   return Response.json({
     matrixTickers: valid,
-    matrix,
-    rho_real:   Number(rhoReal.toFixed(3)),
-    rho_impl:   Number(rhoImpl.toFixed(3)),
-    history,
-    delta:      `${prime >= 0 ? '+' : ''}${prime.toFixed(1)} pts`,
-    days,
-    n_tickers:  valid.length,
-    source:     lastVix ? 'vix+yahoo' : 'yahoo',
-    vix_level:  lastVix ? Number((lastVix * 100).toFixed(2)) : null,
-    skipped:    tickers.filter(t => !valid.includes(t)),
+    // null = paire non mesurable (trop peu de séances communes) : jamais une valeur par défaut.
+    matrix: valid.map((_, i) => valid.map((_, j) => { if (i === j) return 1; const c = gridCorrelation(grid.ret[i], grid.ret[j], last - days + 1, last); return c == null ? null : r3(c); })),
+    rho_real: r3(real), history, days, asof: grid.dates[last],
+    n_tickers: valid.length, source: 'yahoo', skipped: tickers.filter(t => !valid.includes(t)),
   });
 };

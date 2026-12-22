@@ -1,8 +1,8 @@
 /* ─── Baromètre de corrélation implicite (panneau intégré aux Opportunités) ───
-   Répond à « la corrélation est-elle chère ? » pour l'indice courant : ρ_implicite
-   actuelle, son RANG PERCENTILE sur ~2 ans, verdict, et historique. Percentile
-   élevé = corrélation chère = dispersion (short corrélation) attractive.
-   Données estimées/différées. Exporté comme window.CorrelationBarometer. */
+   Répond à « la corrélation est-elle chère ? » pour l'indice courant : ρ implicite du jour (la même
+   que le Dashboard et le score), son RANG dans son historique réel d'options, et la prime sur la
+   corrélation réalisée. Les deux comptent : une corrélation chère qui se réalise encore plus haut ne
+   laisse rien à encaisser. Exporté comme window.CorrelationBarometer. */
 
 const _baroCache = {};   // index -> { at, data }
 
@@ -109,28 +109,25 @@ function BaroChart({ series }) {
   );
 }
 
-// Barre de percentile : rouge (basse) → vert (élevée), curseur sur la valeur.
+// Barre de percentile. Dégradé neutre : une corrélation élevée n'est favorable qu'avec une prime positive.
 function PercentileBar({ pct }) {
   return (
     <div>
-      <div style={{ position: 'relative', height: 12, borderRadius: 999, background: 'linear-gradient(90deg, var(--neg) 0%, var(--warn) 50%, var(--pos) 100%)' }}>
+      <div style={{ position: 'relative', height: 12, borderRadius: 999, background: 'linear-gradient(90deg, var(--bg-elevated) 0%, var(--accent) 100%)', border: '1px solid var(--border)' }}>
         <div style={{ position: 'absolute', top: -4, bottom: -4, left: `calc(${Math.max(0, Math.min(100, pct))}% - 2px)`, width: 4, borderRadius: 2, background: 'var(--text)', boxShadow: '0 0 0 2px var(--bg-card)' }} />
       </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 6 }}>
-        <span>Basse · dispersion peu payante</span>
-        <span>Élevée · dispersion attractive</span>
+        <span>Corrélation bon marché</span>
+        <span>Corrélation chère</span>
       </div>
     </div>
   );
 }
 
 async function baroGather(index) {
-  await window.DXStore.loadIndex(index);
-  const d = window.DXStore.getIndexData(index) || {};
-  const comps = (d.components || []).map(c => c.ticker).filter(Boolean).slice(0, 20);
-  if (comps.length < 2) throw new Error('composants indisponibles');
-  const data = await DXApi.correlationBarometer(comps, index);
-  if (!data || data.error || !data.current) throw new Error('baromètre indisponible');
+  const data = await DXApi.correlationBarometer(index);
+  if (data && data.unavailable) throw new Error(`les composants de ${index} n'ont pas d'options accessibles, sa corrélation implicite n'est pas mesurable`);
+  if (!data || data.error || !data.current) throw new Error('source momentanément injoignable');
   return data;
 }
 
@@ -151,7 +148,7 @@ function CorrelationBarometer({ index, compact, onNav }) {
       _baroCache[idx] = { at: Date.now(), data: d };
       setData(d);
     } catch (e) {
-      setError(e && e.message ? e.message : 'baromètre indisponible');
+      setError(/HTTP/.test((e && e.message) || '') ? 'source momentanément injoignable' : (e && e.message) || 'source momentanément injoignable');
     } finally { setLoading(false); }
   }
   React.useEffect(() => { load(index); /* eslint-disable-next-line */ }, [index]);
@@ -171,7 +168,7 @@ function CorrelationBarometer({ index, compact, onNav }) {
             <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>{cur.verdict}</span>
           </>
         )}
-        {error && !loading && <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-dim)' }}>baromètre indisponible</span>}
+        {error && !loading && <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-dim)' }}>indisponible : {error}</span>}
         {onNav && <a onClick={() => onNav('market-pro')} style={{ marginLeft: 'auto', font: '600 12px/1 var(--font-sans)', color: 'var(--accent-hover)', cursor: 'pointer', flexShrink: 0 }}>Détails · Marché Pro →</a>}
       </div>
     );
@@ -185,8 +182,8 @@ function CorrelationBarometer({ index, compact, onNav }) {
         {cur && <span style={{ marginLeft: 'auto', font: '700 12px/1 var(--font-mono)', color: toneVar }}>{cur.percentile}<sup>e</sup> pct</span>}
       </div>
 
-      {loading && (window.DXLoader ? <window.DXLoader title="Corrélation implicite sur ~2 ans…" pad={20} size={22} /> : <div style={{ padding: '28px 20px', textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body-sm)' }}>Calcul de la corrélation implicite sur ~2 ans…</div>)}
-      {error && !loading && <div style={{ padding: '18px 20px', font: 'var(--type-body-sm)', color: 'var(--text-muted)' }}>Baromètre indisponible pour cet indice ({error}).</div>}
+      {loading && (window.DXLoader ? <window.DXLoader title="Corrélation implicite et historique…" pad={20} size={22} /> : <div style={{ padding: '28px 20px', textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body-sm)' }}>Calcul de la corrélation implicite…</div>)}
+      {error && !loading && <div style={{ padding: '18px 20px', font: 'var(--type-body-sm)', color: 'var(--text-muted)' }}>Baromètre indisponible : {error}.</div>}
 
       {cur && !loading && (
         <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -196,7 +193,7 @@ function CorrelationBarometer({ index, compact, onNav }) {
               <div style={{ font: '800 34px/1 var(--font-mono)', color: toneVar }}>{cur.percentile}<span style={{ font: '600 14px/1 var(--font-mono)', color: 'var(--text-muted)' }}>e pct</span></div>
               <div style={{ flex: 1, minWidth: 200 }}>
                 <div style={{ font: 'var(--type-title)', color: 'var(--text)' }}>{cur.verdict}</div>
-                <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 2 }}>ρ implicite au {cur.percentile}<sup>e</sup> percentile de ses 2 dernières années</div>
+                <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 2 }}>ρ implicite plus basse {cur.percentile} % du temps depuis {data.history.from.slice(0, 4)} · prime {cur.prime >= 0 ? '+' : ''}{cur.prime.toFixed(1)} pts{cur.prime_percentile != null ? `, plus faible ${cur.prime_percentile} % du temps` : ''}</div>
               </div>
             </div>
             <PercentileBar pct={cur.percentile} />
@@ -205,19 +202,19 @@ function CorrelationBarometer({ index, compact, onNav }) {
           {/* Jauge (réplique Correlation Lab) + historique */}
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(230px, 270px) 1fr', gap: 16, alignItems: 'center' }}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-              <PrimeGauge implied={cur.impl_iv != null ? cur.impl_iv : cur.impl} realized={cur.real} size={230} />
+              <PrimeGauge implied={cur.impl} realized={cur.real} size={230} />
               <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', textAlign: 'center', marginTop: 2 }}>
-                {cur.impl_iv != null ? 'ρ implicite = options cotées (aujourd’hui)' : 'ρ implicite = estimée (HV)'}
+                ρ implicite = options cotées (aujourd’hui)
               </div>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
                 <span style={{ font: 'var(--type-caption)', color: 'var(--text-muted)' }}>Historique · ρ implicite (—) vs réalisée (- -)</span>
-                <span style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>2 ans</span>
+                <span style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>{new Date(data.series[0].date).getFullYear()} → aujourd'hui</span>
               </div>
               <BaroChart series={data.series} />
               <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', lineHeight: 1.5 }}>
-                Une dispersion (long composants / short indice) profite quand la corrélation réalisée finit sous l'implicite. Plus le percentile est haut, plus la corrélation est chère à vendre. <em>ρ implicite actuelle = options cotées ; percentile = rang sur 2 ans (méthode HV, faute d'historique d'options). Estimé — indicatif.</em>
+                Une dispersion (long composants / short indice) gagne quand la corrélation réalisée finit sous l'implicite. ρ implicite : IV d'options cotées, {data.history.n} relevés hebdomadaires du {new Date(data.history.from).toLocaleDateString('fr-FR')} au {new Date(data.history.to).toLocaleDateString('fr-FR')}, puis la valeur du jour. ρ̂ réalisée : 20 plus gros poids de l'indice, 60 séances. Indicatif.
               </div>
             </div>
           </div>

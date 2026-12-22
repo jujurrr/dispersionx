@@ -417,48 +417,64 @@ export async function ivBundle(symbol, dte = 30, opts) {
   return surface ? bundleAt(sym, surface, dte) : null;
 }
 
-// ── Clôtures quotidiennes (ajustées des splits) — pour HV/beta/corrélation ───
+// Titre sans options accessibles (Europe) : IV ESTIMÉE depuis la volatilité réalisée sur 60 séances.
+// Toujours signalée comme telle par l'appelant. Ne sert ni à une prime IV − HV ni à une corrélation
+// implicite : l'écart serait constant par construction, donc une prime inventée.
+export const estimateIv = (hv60) => (hv60 > 0 ? Number((hv60 * 1.15).toFixed(1)) : null);
+
+// ── Clôtures quotidiennes DATÉES (ajustées des splits) — pour HV/beta/corrélation ───
+// Un indice est lu sur l'indice lui-même : l'ETF américain du CAC ou du DAX cote en dollars, à
+// d'autres heures et avec d'autres jours fériés que ses composants.
 const YAHOO_INDEX = { SPX: '^GSPC', NDX: '^NDX', DJI: '^DJI', CAC: '^FCHI', DAX: '^GDAXI' };
 
-async function fetchYahooCloses(symbol, range = '1y', timeoutMs = 8000) {
+async function fetchYahooSeries(symbol, range = '1y', timeoutMs = 8000) {
   const j = await fetchJson(
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(YAHOO_INDEX[symbol] || symbol)}?interval=1d&range=${range}`,
     timeoutMs
   );
   const res = j?.chart?.result?.[0];
-  const closes = res?.indicators?.quote?.[0]?.close || [];
+  const closes = res?.indicators?.quote?.[0]?.close || [], ts = res?.timestamp || [];
   // Le soir, Yahoo laisse la dernière séance vide (constaté sur 100 titres sur 100) alors que
   // son cours est dans `meta`. Sans lui, le « dernier cours » du site serait celui de la veille.
   if (closes.length && closes.at(-1) == null) closes[closes.length - 1] = res.meta?.regularMarketPrice;
-  const valid = closes.filter(c => c != null && isFinite(c) && c > 0);
-  if (valid.length >= 10) return valid;
+  const offset = res?.meta?.gmtoffset || 0;                    // date LOCALE de la place
+  const out = closes.map((c, i) => ({ d: new Date(((ts[i] || 0) + offset) * 1000).toISOString().slice(0, 10), c }))
+    .filter((p, i, a) => p.c != null && isFinite(p.c) && p.c > 0 && p.d !== a[i + 1]?.d);   // cours direct en double : le dernier gagne
+  if (out.length >= 10) return out;
   // Actions de classe US : « BRK.B » s'écrit « BRK-B » chez Yahoo. Une seule
   // lettre après le point = classe d'action ; les suffixes de place (.PA, .DE…)
   // font 2+ lettres et ne doivent pas être convertis.
-  if (/^[A-Z]+\.[A-Z]$/.test(symbol)) return fetchYahooCloses(symbol.replace('.', '-'), range, timeoutMs);
+  if (/^[A-Z]+\.[A-Z]$/.test(symbol)) return fetchYahooSeries(symbol.replace('.', '-'), range, timeoutMs);
   return null;
 }
 
-async function fetchAlpacaCloses(symbol, maxBars) {
-  if (!US_TICKER.test(symbol)) return null;
-  const j = await alpacaJson(`/v2/stocks/${symbol}/bars`, {
-    timeframe: '1Day', feed: 'sip', adjustment: 'split', limit: '1000',
+async function fetchAlpacaSeries(symbol, maxBars) {
+  // Yahoo muet sur un indice US → son ETF, qui cote aux mêmes heures. Jamais pour CAC/DAX :
+  // mieux vaut aucune corrélation qu'une corrélation fausse.
+  const sym = /^(SPX|NDX|DJI)$/.test(symbol) ? proxyEtf(symbol) : symbol;
+  if (YAHOO_INDEX[sym] || !US_TICKER.test(sym)) return null;
+  const j = await alpacaJson(`/v2/stocks/${sym}/bars`, {
+    timeframe: '1Day', feed: 'sip', adjustment: 'split', limit: '2000',
     start: new Date(Date.now() - (maxBars * 1.5 + 10) * DAY_MS).toISOString().slice(0, 10),
     end: new Date(Date.now() - 16 * 60000).toISOString(),   // offre gratuite : SIP au-delà de 15 min
   });
-  const closes = (j?.bars || []).map(b => b.c).filter(c => c > 0);
-  return closes.length >= 10 ? closes : null;
+  const out = (j?.bars || []).filter(b => b.c > 0).map(b => ({ d: String(b.t).slice(0, 10), c: b.c }));
+  return out.length >= 10 ? out : null;
 }
 
-// Clôtures (chronologiques) d'un titre ou d'un indice, ou null. Yahoo d'abord : il couvre
-// aussi l'Europe et préserve le quota Alpaca, gardé pour les options.
-export async function fetchClosesSmart(symbol, maxBars = 300) {
+// Clôtures datées [{ d:'AAAA-MM-JJ', c }] d'un titre ou d'un indice, ou null. Yahoo d'abord : il
+// couvre aussi l'Europe et préserve le quota Alpaca, gardé pour les options.
+export async function fetchSeriesSmart(symbol, maxBars = 300) {
   return _cache(`closes:${symbol}:${maxBars}`, 300000, async () => {
-    const yahoo = await fetchYahooCloses(symbol, maxBars > 260 ? '2y' : '1y');
+    const yahoo = await fetchYahooSeries(symbol, maxBars > 520 ? '5y' : maxBars > 260 ? '2y' : '1y');
     if (yahoo && yahoo.length >= 30) return yahoo.slice(-maxBars);
     logEvent('fallback_alpaca_closes', { symbol, yahoo: yahoo ? yahoo.length : 0 });
-    const closes = await fetchAlpacaCloses(symbol, maxBars) || yahoo;
+    const closes = await fetchAlpacaSeries(symbol, maxBars) || yahoo;
     if (!closes) logEvent('closes_unavailable', { symbol });
     return closes ? closes.slice(-maxBars) : null;
   });
+}
+export async function fetchClosesSmart(symbol, maxBars) {
+  const s = await fetchSeriesSmart(symbol, maxBars);
+  return s && s.map(p => p.c);
 }

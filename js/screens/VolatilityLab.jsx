@@ -38,8 +38,8 @@ function VLine({ points, w = 420, h = 130, color = 'var(--accent-hover)', fill =
    point d'entrée à l'achat, en vert) ; au-dessus → vol « chère » (IV > HV,
    on la paierait au prix fort, en rouge). Bon marché + décorrélé = idéal. */
 function IvHvScatter({ rows }) {
-  const pts = (rows || []).filter(r => r.hv30 != null && r.iv_est != null);
-  if (pts.length < 2) return null;
+  const pts = (rows || []).filter(r => r.hv30 != null && r.spread != null);   // IV réelles seulement
+  if (pts.length < 2) return <div style={{ padding: '30px 0', textAlign: 'center', color: 'var(--text-dim)', font: 'var(--type-caption)' }}>Pas assez de titres avec une IV réelle.</div>;
   const w = 560, h = 330, padL = 44, padB = 36, padT = 12, padR = 16;
   const all = pts.flatMap(p => [p.hv30, p.iv_est]);
   const lo = Math.max(0, Math.floor((Math.min(...all) - 4) / 5) * 5);
@@ -70,7 +70,7 @@ function IvHvScatter({ rows }) {
         );
       })}
       <text x={(padL + w - padR) / 2} y={h - 1} fontSize="10" fontFamily="var(--font-sans)" fill="var(--text-muted)" textAnchor="middle">HV 30j (%)</text>
-      <text x={12} y={(padT + h - padB) / 2} fontSize="10" fontFamily="var(--font-sans)" fill="var(--text-muted)" textAnchor="middle" transform={`rotate(-90 12 ${(padT + h - padB) / 2})`}>IV est. (%)</text>
+      <text x={12} y={(padT + h - padB) / 2} fontSize="10" fontFamily="var(--font-sans)" fill="var(--text-muted)" textAnchor="middle" transform={`rotate(-90 12 ${(padT + h - padB) / 2})`}>IV 30j (%)</text>
     </svg>
   );
 }
@@ -108,19 +108,10 @@ function VolPrimeBars({ rows }) {
   );
 }
 
-/* Historique HV moyen du panier (réel si dispo, sinon estimé) ─────── */
-function basketHvHistory(rows, avgHV) {
-  const withHist = (rows || []).filter(r => Array.isArray(r.hv_history) && r.hv_history.length >= 5);
-  if (withHist.length) {
-    const len = Math.min(...withHist.map(r => r.hv_history.length));
-    return Array.from({ length: len }, (_, i) =>
-      withHist.reduce((s, r) => s + r.hv_history[r.hv_history.length - len + i], 0) / withHist.length
-    );
-  }
-  if (avgHV == null) return [];
-  return Array.from({ length: 90 }, (_, i) =>
-    Math.max(3, avgHV + Math.sin(i * 0.27) * avgHV * 0.10 + Math.cos(i * 0.61) * avgHV * 0.05)
-  );
+/* Structure par terme moyenne du panier, sur ses titres à options cotées ── */
+function basketTerm(rows) {
+  const t = (rows || []).map(r => r.term).filter(x => x && x.every(p => p.iv != null));
+  return t.length ? t[0].map((p, i) => ({ l: p.dte + 'j', v: t.reduce((s, x) => s + x[i].iv, 0) / t.length })) : [];
 }
 
 /* ── Vue ticker unique ───────────────────────────────────────────── */
@@ -132,21 +123,15 @@ function SingleTickerView({ ctx, onCtx, lists, mode }) {
   const ticker = ctx.ticker;
   const index  = ctx.index || ctx.listIndex || 'SPX';
 
-  // Données de référence pour n'importe quel ticker (connu ou non) → une
-  // action isolée depuis une liste affiche toujours ses données.
-  function mockFallback(idx) {
-    return window.DXMock?.synthVol ? window.DXMock.synthVol(ticker, idx) : null;
-  }
-
   React.useEffect(() => {
     if (!ticker) return;
     setLoading(true); setData(null);
     DXApi.getTickerVol(ticker, index)
       .then(d => {
-        setData((d && !d.error) ? d : mockFallback(index));
+        setData(d && !d.error ? d : null);
         setLoading(false);
       })
-      .catch(() => { setData(mockFallback(index)); setLoading(false); });
+      .catch(() => { setData(null); setLoading(false); });
   }, [ticker, index]);
 
   if (loading) return (
@@ -167,9 +152,9 @@ function SingleTickerView({ ctx, onCtx, lists, mode }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <window.ModuleCtxBar ctx={ctx} lists={lists} onCtx={onCtx} onClear={() => onCtx({ ticker: null })} />
       <div style={{ padding: 40, textAlign: 'center', background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)' }}>
-        <div style={{ font: 'var(--type-h3)', color: 'var(--text)', marginBottom: 8 }}>{ticker} non disponible pour l'indice {index}</div>
+        <div style={{ font: 'var(--type-h3)', color: 'var(--text)', marginBottom: 8 }}>Aucune donnée pour {ticker}</div>
         <p style={{ font: 'var(--type-body)', color: 'var(--text-muted)', maxWidth: 400, margin: '0 auto 16px' }}>
-          Ce ticker n'est pas dans l'indice {index}. Essayez un autre indice ou une action connue.
+          Symbole inconnu, coté depuis trop peu de temps, ou source de cours momentanément injoignable.
         </p>
         <button onClick={() => onCtx({ ticker: null, listId: null, listName: null, index: null, listIndex: null })}
           style={{ padding: '8px 20px', font: '600 13px/1 var(--font-sans)', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: 'var(--radius)', cursor: 'pointer' }}>
@@ -191,13 +176,10 @@ function SingleTickerView({ ctx, onCtx, lists, mode }) {
   const corr   = D.correlation ?? null;
   const hvHist = D.hv_history || [];
   const term   = D.term || null;
-  const isMock = D.source === 'reference';
   const ivReal = D.source === 'alpaca' || D.source === 'marketdata';
-  const src    = isMock
-    ? 'Données de référence (indices)'
-    : (D.source === 'alpaca' ? 'IV réelle Alpaca (différée 15 min)'
+  const src    = (D.source === 'alpaca' ? 'IV réelle Alpaca (différée 15 min)'
        : D.source === 'marketdata' ? 'IV réelle MarketData'
-       : 'IV estimée (HV×1.12)')
+       : 'IV estimée (HV 60 j × 1,15), faute d\'options accessibles')
       + ' · HV sur clôtures Yahoo Finance';
 
   return (
@@ -212,7 +194,7 @@ function SingleTickerView({ ctx, onCtx, lists, mode }) {
           </h1>
           <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)' }}>vs {index} · {src}</div>
         </div>
-        <Badge tone="neutral" size="sm">{isMock ? 'Référence' : ivReal ? 'IV réelle' : 'IV estimée'}</Badge>
+        <Badge tone="neutral" size="sm">{ivReal ? 'IV réelle' : 'IV estimée'}</Badge>
       </div>
 
       {/* Métriques */}
@@ -222,7 +204,7 @@ function SingleTickerView({ ctx, onCtx, lists, mode }) {
         <MetricCard label="HV 90j"  value={hv90  != null ? hv90.toFixed(1) : '···'}  unit="%" accent="var(--info)" />
         <MetricCard label="HV 252j" value={hv252 != null ? hv252.toFixed(1) : '···'} unit="%" accent="var(--text-muted)" hint="Annualisé" />
         <MetricCard label={ivAtm ? 'IV ATM' : 'IV Est.'} value={ivEst != null ? ivEst.toFixed(1) : '···'} unit="%" accent="var(--warn)" />
-        <MetricCard label="IV − HV 30j" value={spread != null ? (spread >= 0 ? '+' : '') + spread.toFixed(1) : '···'} unit="pts" accent={spread != null ? (spread > 0 ? 'var(--pos)' : 'var(--neg)') : 'var(--text-muted)'} />
+        <MetricCard label="IV − HV 30j" value={spread != null ? (spread >= 0 ? '+' : '') + spread.toFixed(1) : '—'} unit={spread != null ? 'pts' : ''} accent={spread != null ? (spread > 0 ? 'var(--pos)' : 'var(--neg)') : 'var(--text-muted)'} />
         <MetricCard label="β / ρ" value={beta != null ? beta.toFixed(2) : '···'} hint={corr != null ? 'ρ ' + corr.toFixed(2) : undefined} accent="var(--accent)" />
       </div>
 
@@ -256,27 +238,12 @@ function SingleTickerView({ ctx, onCtx, lists, mode }) {
         <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: 18 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
             <h3 style={{ font: 'var(--type-h3)', color: 'var(--text)', margin: 0 }}>Structure par terme</h3>
-            <Badge tone="neutral" size="sm">{term ? 'Réelle' : 'Estimée'}</Badge>
+            {term && <Badge tone="neutral" size="sm">Réelle</Badge>}
           </div>
           <p style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', margin: '0 0 12px' }}>IV ATM selon l'échéance.</p>
           {term
             ? <VLine points={term.map(p => ({ v: p.iv, l: p.dte + 'j' }))} color="var(--pos-bright)" labels h={150} />
-            : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 0' }}>
-                {[{ d: '14j', v: hv30 ? hv30 * 1.18 : null }, { d: '30j', v: ivEst }, { d: '60j', v: ivEst ? ivEst * 0.97 : null }, { d: '90j', v: ivEst ? ivEst * 0.94 : null }]
-                  .filter(p => p.v != null)
-                  .map(p => (
-                    <div key={p.d} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ width: 28, font: 'var(--type-caption)', color: 'var(--text-dim)', textAlign: 'right' }}>{p.d}</span>
-                      <div style={{ flex: 1, height: 8, background: 'var(--bg-elevated)', borderRadius: 4, overflow: 'hidden' }}>
-                        <div style={{ width: Math.min(100, p.v) + '%', height: '100%', background: 'var(--pos-bright)', opacity: 0.75 }} />
-                      </div>
-                      <span style={{ width: 40, font: 'var(--type-data-sm)', color: 'var(--pos-bright)', textAlign: 'right' }}>{p.v.toFixed(1)}%</span>
-                    </div>
-                  ))}
-                <p style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', margin: '4px 0 0' }}>Structure estimée (chaîne d'options réelle indisponible)</p>
-              </div>
-            )
+            : <div style={{ padding: '30px 0', textAlign: 'center', color: 'var(--text-dim)', font: 'var(--type-caption)' }}>Indisponible : pas d'options accessibles sur ce titre.</div>
           }
         </div>
       </div>
@@ -307,6 +274,8 @@ function SingleTickerView({ ctx, onCtx, lists, mode }) {
 function ListVolView({ ctx, onCtx, lists, mode }) {
   const { Badge, MetricCard, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
   const [rows, setRows]       = React.useState([]);
+  const [missing, setMissing] = React.useState([]);     // titres sans aucune donnée
+  const [basketHist, setBasketHist] = React.useState([]);   // HV 30 j moyenne, par séance
   const [loading, setLoading] = React.useState(true);
   const [sortKey, setSortKey] = React.useState('spread');
   const [listMeta, setListMeta] = React.useState(null);
@@ -325,13 +294,11 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
 
         return DXApi.getBatchVol(tickers, idx).then(d => {
           const live = (d?.results || []).filter(r => !r.error);
-          const liveByTicker = {};
-          live.forEach(r => { if (r.ticker) liveByTicker[r.ticker] = r; });
-          // CHAQUE ticker de la liste obtient une ligne : donnée live si
-          // disponible, sinon donnée de référence (connu ou importé).
-          // → toute la liste s'affiche dans le tableau ET les graphiques.
-          const merged = tickers.map(t => liveByTicker[t] || window.DXMock.synthVol(t, idx));
-          setRows(merged);
+          setRows(live);
+          setMissing(tickers.filter(t => !live.some(r => r.ticker === t)));
+          // Jours où presque tout le panier a coté : sinon la moyenne saute quand sa composition change.
+          const hist = d?.basket_hv || [], full = Math.max(0, ...hist.map(p => p.n));
+          setBasketHist(hist.filter(p => p.n >= 0.7 * full).map(p => p.hv));
           setLoading(false);
         });
       })
@@ -343,6 +310,7 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
     if (sortKey === 'hv30')   return (b.hv30   ?? 0)  - (a.hv30   ?? 0);
     if (sortKey === 'iv')     return (b.iv_est  ?? 0)  - (a.iv_est  ?? 0);
     if (sortKey === 'hv60')   return (b.hv60   ?? 0)  - (a.hv60   ?? 0);
+    if (sortKey === 'hv90')   return (b.hv90   ?? 0)  - (a.hv90   ?? 0);
     if (sortKey === 'beta')   return (b.beta    ?? 0)  - (a.beta    ?? 0);
     if (sortKey === 'corr')   return (b.correlation ?? 0) - (a.correlation ?? 0);
     return 0;
@@ -360,7 +328,7 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
   const avgBeta = avg(betaRows, r => r.beta);
   const avgCorr = avg(corrRows, r => r.correlation);
   // Ratio IV/HV moyen et % de noms à vol « chère » (prime positive)
-  const ratioRows = rows.filter(r => r.hv30 != null && r.iv_est != null && r.hv30 > 0);
+  const ratioRows = sprdRows.filter(r => r.hv30 > 0);
   const avgRatio  = avg(ratioRows, r => r.iv_est / r.hv30);
   const pctRich   = sprdRows.length ? Math.round(sprdRows.filter(r => r.spread > 0).length / sprdRows.length * 100) : null;
   // Dispersion de la HV entre composants (écart-type) — clé pour la dispersion
@@ -369,14 +337,8 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
     : null;
 
   // Séries pour les graphiques agrégés du panier
-  const basketHist = basketHvHistory(rows, avgHV);
-  const termEst = [
-    { d: '14j', v: avgHV != null ? +(avgHV * 1.15).toFixed(1) : null },
-    { d: '30j', v: avgIV != null ? +avgIV.toFixed(1) : null },
-    { d: '60j', v: avgIV != null ? +(avgIV * 0.97).toFixed(1) : null },
-    { d: '90j', v: avgIV != null ? +(avgIV * 0.94).toFixed(1) : null },
-    { d: '120j', v: avgIV != null ? +(avgIV * 0.92).toFixed(1) : null },
-  ].filter(p => p.v != null);
+  const term = basketTerm(rows);
+  const nEst = rows.filter(r => r.iv_src === 'hv_estimate').length;
 
   const ThBtn = ({ k, label }) => (
     <th onClick={() => setSortKey(k)} style={{
@@ -396,27 +358,27 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
             Volatility Lab — <span style={{ color: 'var(--accent-hover)' }}>{listMeta?.name || '…'}</span>
           </h1>
           <p style={{ font: 'var(--type-body)', color: 'var(--text-muted)', margin: 0 }}>
-            {rows.some(r => r.source === 'reference')
-              ? 'Certaines valeurs sont des données de référence · Cliquez sur un ticker pour l\'analyser en détail.'
-              : 'IV réelle des options cotées (différée 15 min) · HV calculée sur les clôtures Yahoo Finance · Cliquez sur un ticker pour l\'analyser en détail.'}
+            {nEst < rows.length ? 'IV réelle des options cotées (différée 15 min)' : 'IV estimée'} · HV calculée sur les clôtures Yahoo Finance · Cliquez sur un ticker pour l'analyser en détail.
           </p>
         </div>
-        {rows.some(r => r.source === 'reference') && (
-          <div style={{ padding: '5px 10px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', font: 'var(--type-caption)', color: 'var(--text-dim)', flexShrink: 0 }}>
-            Données de référence
-          </div>
-        )}
       </div>
+
+      {!loading && (missing.length > 0 || nEst > 0) && (
+        <div style={{ padding: '10px 14px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderLeft: '3px solid var(--warn)', borderRadius: 'var(--radius)', font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>
+          {missing.length > 0 && <div>Sans données, absents des moyennes : <strong>{missing.join(', ')}</strong>.</div>}
+          {nEst > 0 && <div>{nEst} titre{nEst > 1 ? 's' : ''} sans options accessibles : IV estimée (≈), sans écart IV − HV.</div>}
+        </div>
+      )}
 
       {/* Résumé du panier */}
       {!loading && rows.length > 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 10 }}>
           <MetricCard label="Tickers analysés" value={rows.length} accent="var(--accent)" />
           <MetricCard label="HV 30j moy." value={avgHV?.toFixed(1) ?? '···'} unit="%" accent="var(--info)" hint="Volatilité réalisée" />
-          <MetricCard label="IV moy." value={avgIV?.toFixed(1) ?? '···'} unit="%" accent="var(--warn)" hint="Volatilité implicite moyenne du panier — IV réelle des options cotées (estimée HV×1.12 si elle est indisponible)." />
-          <MetricCard label="Prime IV moy." value={avgSprd != null ? (avgSprd >= 0 ? '+' : '') + avgSprd.toFixed(1) : '···'} unit="pts" accent={avgSprd == null ? 'var(--text-muted)' : avgSprd <= 0 ? 'var(--pos)' : avgSprd <= 3 ? 'var(--warn)' : 'var(--neg)'} hint="IV − HV — bas = bon marché à acheter" />
-          <MetricCard label="Ratio IV/HV moy." value={avgRatio?.toFixed(2) ?? '···'} accent={avgRatio == null ? 'var(--text-muted)' : avgRatio <= 1 ? 'var(--pos)' : avgRatio <= 1.2 ? 'var(--warn)' : 'var(--neg)'} hint="≤ 1 = vol bon marché à l'achat" />
-          <MetricCard label="% vol bon marché" value={pctRich != null ? 100 - pctRich : '···'} unit="%" accent={pctRich == null ? 'var(--text-muted)' : (100 - pctRich) >= 50 ? 'var(--pos)' : 'var(--warn)'} hint="noms IV ≤ HV — favorables à l'achat" />
+          <MetricCard label="IV moy." value={avgIV?.toFixed(1) ?? '···'} unit="%" accent="var(--warn)" hint="Volatilité implicite moyenne du panier — IV réelle des options cotées (estimée depuis la HV si elle est indisponible)." />
+          <MetricCard label="Prime IV moy." value={avgSprd != null ? (avgSprd >= 0 ? '+' : '') + avgSprd.toFixed(1) : '—'} unit={avgSprd != null ? 'pts' : ''} accent={avgSprd == null ? 'var(--text-muted)' : avgSprd <= 0 ? 'var(--pos)' : avgSprd <= 3 ? 'var(--warn)' : 'var(--neg)'} hint="IV − HV — bas = bon marché à acheter" />
+          <MetricCard label="Ratio IV/HV moy." value={avgRatio?.toFixed(2) ?? '—'} accent={avgRatio == null ? 'var(--text-muted)' : avgRatio <= 1 ? 'var(--pos)' : avgRatio <= 1.2 ? 'var(--warn)' : 'var(--neg)'} hint="≤ 1 = vol bon marché à l'achat" />
+          <MetricCard label="% vol bon marché" value={pctRich != null ? 100 - pctRich : '—'} unit={pctRich != null ? '%' : ''} accent={pctRich == null ? 'var(--text-muted)' : (100 - pctRich) >= 50 ? 'var(--pos)' : 'var(--warn)'} hint="noms IV ≤ HV — favorables à l'achat" />
         </div>
       )}
 
@@ -450,12 +412,12 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
             <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: 18 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                 <h3 style={{ font: 'var(--type-h3)', color: 'var(--text)', margin: 0 }}>Structure par terme</h3>
-                <Badge tone="neutral" size="sm">Estimé</Badge>
+                {term.length > 0 && <Badge tone="neutral" size="sm">Réelle</Badge>}
               </div>
               <p style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', margin: '0 0 12px' }}>IV ATM moyenne selon l'échéance.</p>
-              {termEst.length >= 2
-                ? <VLine points={termEst.map(p => ({ v: p.v, l: p.d }))} color="var(--pos-bright)" labels h={150} />
-                : <div style={{ padding: '30px 0', textAlign: 'center', color: 'var(--text-dim)', font: 'var(--type-caption)' }}>Données insuffisantes</div>}
+              {term.length >= 2
+                ? <VLine points={term} color="var(--pos-bright)" labels h={150} />
+                : <div style={{ padding: '30px 0', textAlign: 'center', color: 'var(--text-dim)', font: 'var(--type-caption)' }}>Indisponible : pas d'options accessibles sur ces titres.</div>}
             </div>
           </div>
 
@@ -516,7 +478,7 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
                 <ThBtn k="hv30"  label="HV 30j" />
                 <ThBtn k="hv60"  label="HV 60j" />
                 <ThBtn k="hv90"  label="HV 90j" />
-                <ThBtn k="iv"    label="IV Est." />
+                <ThBtn k="iv"    label="IV 30j" />
                 <ThBtn k="spread" label="Spread IV−HV" />
                 <ThBtn k="beta"  label="Beta" />
                 <ThBtn k="corr"  label="ρ vs idx" />
@@ -541,7 +503,7 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
                     <td style={{ padding: '10px 10px', font: 'var(--type-data)', color: 'var(--info)', textAlign: 'right' }}>{r.hv30?.toFixed(1) ?? '—'}%</td>
                     <td style={{ padding: '10px 10px', font: 'var(--type-data)', color: 'var(--text-soft)', textAlign: 'right' }}>{r.hv60?.toFixed(1) ?? '—'}%</td>
                     <td style={{ padding: '10px 10px', font: 'var(--type-data)', color: 'var(--text-soft)', textAlign: 'right' }}>{r.hv90?.toFixed(1) ?? '—'}%</td>
-                    <td style={{ padding: '10px 10px', font: 'var(--type-data)', color: 'var(--warn)', textAlign: 'right' }}>{r.iv_est?.toFixed(1) ?? '—'}%</td>
+                    <td style={{ padding: '10px 10px', font: 'var(--type-data)', color: 'var(--warn)', textAlign: 'right' }}>{r.iv_src === 'hv_estimate' ? '≈ ' : ''}{r.iv_est?.toFixed(1) ?? '—'}%</td>
                     <td style={{ padding: '10px 10px', textAlign: 'right' }}>
                       <span style={{ font: '700 12px/1 var(--font-mono)', color: cheap ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>
                         {r.spread != null ? (pos ? '+' : '') + r.spread.toFixed(1) : '—'}

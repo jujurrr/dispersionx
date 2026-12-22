@@ -12,6 +12,8 @@
      height, padFrac, yAxisWidth, ticksY
      yFmt(v), xFmt(x)                               formatage axes + infobulle
      zoom       bool                                molette = zoom, glisser = pan
+     Un point { gap: true } (ou gap: <clé d'une série>) interrompt la courbe : période sans relevé.
+     Une valeur nulle isolée, elle, est enjambée.
      footer     node                                légende sous l'axe X (option) */
 function DXChart({ data, xKey = 't', lines, baseline = null, height = 170, padFrac = 0.18, yAxisWidth = 56, ticksY = 4, yFmt, xFmt, zoom = false, panY = false, footer = null, dots = false }) {
   const N = Array.isArray(data) ? data.length : 0;
@@ -74,7 +76,7 @@ function DXChart({ data, xKey = 't', lines, baseline = null, height = 170, padFr
 
   const pathFor = (key) => {
     let d = '', started = false;
-    vis.forEach((p, k) => { const v = p[key]; if (v == null || !isFinite(v)) return; d += `${started ? 'L' : 'M'}${xAt(k).toFixed(1)},${yAt(v).toFixed(1)}`; started = true; });
+    vis.forEach((p, k) => { const v = p[key]; if (p.gap === true || p.gap === key) started = false; if (v == null || !isFinite(v)) return; d += `${started ? 'L' : 'M'}${xAt(k).toFixed(1)},${yAt(v).toFixed(1)}`; started = true; });
     return d;
   };
   const areaFor = (key) => {

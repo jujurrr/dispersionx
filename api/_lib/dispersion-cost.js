@@ -20,6 +20,7 @@
 // (null est coercé en 0), donc un test du type `!(x >= 0)` laisse passer null/undefined et
 // produit un coût de 0 — un faux chiffre rassurant, exactement ce qu'on ne veut pas afficher
 // dans un module dont le rôle est de dire la vérité sur le coût. `isNum` refuse aussi NaN.
+import { basketTerms } from './dispersion-math.js';
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
 // ── Coût round-trip d'une jambe ─────────────────────────────────────────────
@@ -42,6 +43,10 @@ export function legCost({ spreadPct, straddlePremium, contracts = 1, fill = 1 })
   return (spreadPct / 100) * straddlePremium * contracts * fill;
 }
 
+// Un panier s'écrit [{ w, sigma }], ou directement par ses termes { a, b } — ceux de l'indice complet,
+// que rend l'ancre (/api/correlation/implied) : la formule n'est exacte que sur eux.
+const termsOf = (names) => (Array.isArray(names) ? basketTerms(names) : names && names.a > 0 ? names : null);
+
 // ── σ de l'indice impliquée par une corrélation donnée ──────────────────────
 // Inverse exacte de impliedCorrelation() : celle-ci lit ρ depuis σ_I, celle-là reconstruit σ_I
 // depuis ρ. C'est le pont qui convertit « des points de corrélation » en « des points de vol
@@ -51,18 +56,8 @@ export function legCost({ spreadPct, straddlePremium, contracts = 1, fill = 1 })
 //
 // names : [{ w, sigma }] (poids normalisés ici, Σw=1). Retour : σ_I décimal, ou null.
 export function sigmaIndexAt(rho, names) {
-  if (!isNum(rho) || rho < 0 || !Array.isArray(names)) return null;
-  const valid = names.filter(n => n && n.w > 0 && n.sigma > 0);
-  if (valid.length < 2) return null;
-  const wsum = valid.reduce((s, n) => s + n.w, 0);
-  if (!(wsum > 0)) return null;
-  let A = 0, B = 0;
-  for (const n of valid) {
-    const w = n.w / wsum;
-    A += w * n.sigma;
-    B += w * w * n.sigma * n.sigma;
-  }
-  const v = B + rho * (A * A - B);
+  const t = isNum(rho) && rho >= 0 ? termsOf(names) : null;
+  const v = t ? t.b + rho * (t.a * t.a - t.b) : 0;
   return v > 0 ? Math.sqrt(v) : null;
 }
 
@@ -141,17 +136,9 @@ export function rhoBreakeven({ rhoImpl, names, vegaIndex, cost }) {
   const out = { needPts, floorSigmaPts: sFloor * 100, rho: null, reachable: false };
   if (target <= sFloor) return out;               // hors d'atteinte même à corrélation nulle
 
-  const valid = names.filter(n => n && n.w > 0 && n.sigma > 0);
-  const wsum = valid.reduce((s, n) => s + n.w, 0);
-  let A = 0, B = 0;
-  for (const n of valid) {
-    const w = n.w / wsum;
-    A += w * n.sigma;
-    B += w * w * n.sigma * n.sigma;
-  }
-  const denom = A * A - B;
+  const { a, b } = termsOf(names), denom = a * a - b;
   if (denom <= 1e-9) return out;
-  out.rho = (target * target - B) / denom;
+  out.rho = (target * target - b) / denom;
   out.reachable = true;
   return out;
 }

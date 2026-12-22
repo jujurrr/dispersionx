@@ -40,9 +40,10 @@ import '../project/ui_kits/theme.js';
 import '../js/screens/HintDot.jsx';         // window.HintDot (infobulles « ? » dans la DA, utilisé par MetricCard)
 import '../project/_ds_bundle.js';
 
-// 4) Données de démo, client API, store/préchargeur, logique pure partagée.
-import '../js/data.js';
+// 4) Référentiel statique, client API, store/préchargeur, logique pure partagée.
+import '../js/data.js';             // window.DXIndices, DXProxy, DXExpiry, DXLocalLists (aucune donnée de marché)
 import '../js/api.js';
+import '../js/lib/score-model.js';   // window.DXScoreModel : seuils, signal, couleur et texte de chaque modèle de score
 import '../js/lib/alt-score.js';   // window.DXAltScore : score ALT cross-sectionnel (idio réalisée − coût), utilisé par store.js
 import '../js/store.js';
 import '../js/notif-store.js';   // window.DXNotifStore (store partagé des notifications, cloud)
@@ -56,11 +57,14 @@ import '../js/lib/corr-baseline-data.js';   // window.DXCorrBaseline : quantiles
 // miroir navigateur à resynchroniser à la main (contrairement à DXProxy/proxy-scale).
 import * as DXCostMath from '../api/_lib/dispersion-cost.js';
 window.DXCost = DXCostMath;
+import '../js/lib/risk-engine-global.js';   // window.DXRiskEngine : P&L et scénarios, source unique (AVANT les écrans)
+import '../js/lib/trade-checklist.js';   // window.DXTradeChecklist : contrôles pré-trade calculés
 import '../js/lib/ibkr-export.js';   // window.DXIbkr (CSV Risk Navigator/What-If à partir d'une stratégie)
 import '../js/lib/ibkr-import.js';   // window.DXIbkrImport : lecture des exécutions RÉELLES (rapport IBKR → prix payés)
 
 // 5) Écrans (ordre identique à index.html — dépendances de globals au top-level).
 import '../js/screens/LoadingSpinner.jsx';  // window.DXLoader (roue + texte tournant, écrans de chargement)
+import '../js/screens/ScorePill.jsx';       // window.ScorePill / scoreInk (score, badge et couleur du modèle affiché)
 import '../js/screens/ConfirmDialog.jsx';   // window.ConfirmDialog, utilisé par plusieurs écrans
 import '../js/screens/FirstVisitGuide.jsx'; // window.DXGuide (pancarte d'accueil 1re visite d'un module)
 import '../js/screens/ShareDialog.jsx';     // window.ShareDialog (partage liste/construction)

@@ -81,35 +81,25 @@
 
   function isConnected() { return _connected; }
 
-  /* ── Indices ─────────────────────────────────────────────────── */
-  async function getIndices() {
-    try { return await _get('/indices'); }
-    catch { return window.DXMock.indices; }
-  }
-  async function getIndex(symbol) {
-    try { return await _get('/indices/' + symbol); }
-    catch { return window.DXMock.indices.find(i => i.symbol === symbol) || window.DXMock.indices[0]; }
-  }
+  /* ── Indices ─────────────────────────────────────────────────────
+     Règle de tout ce fichier : une donnée de marché qu'on n'a pas vaut `null` (ou l'erreur
+     remonte). Jamais de chiffre de remplacement — l'écran dit « indisponible ». */
+  async function getIndices() { return window.DXIndices; }
+  async function getIndex(symbol) { return window.DXIndices.find(i => i.symbol === symbol) || null; }
   async function getSnapshot(symbol) {
     try { return await _get('/indices/' + symbol + '/snapshot'); }
-    catch { return window.DXMock.getSnapshot(symbol); }
+    catch { return null; }
   }
   async function getComponents(symbol) {
     try { return await _get('/indices/' + symbol + '/components'); }
-    catch { return window.DXMock.getComponents(symbol); }
-  }
-  async function getSources() {
-    try { return await _get('/indices/sources'); }
-    catch { return window.DXMock.sources; }
+    catch { return null; }
   }
 
   /* ── Quotes ──────────────────────────────────────────────────── */
+  // [] si la source est injoignable ; un titre sans cours est absent du résultat.
   async function batchQuotes(symbols, weekly = true, realtime = true) {
-    try {
-      return await _post('/quotes/batch', { symbols, weekly, realtime });
-    } catch {
-      return window.DXMock.batchQuotes(symbols);
-    }
+    try { return await _post('/quotes/batch', { symbols, weekly, realtime }); }
+    catch { return []; }
   }
 
   // Capitalisations boursières (millions USD) pour pondérer la dispersion.
@@ -152,63 +142,46 @@
   // retombe plus sur le fail-safe 0,65 — il hérite de l'ancre canonique de l'indice.
   // C'est ce qui rend l'incohérence impossible : oublier l'ancre ne peut plus
   // produire un score différent (≈ 23 points) pour le même titre selon l'écran.
+  // REJETTE si le calcul échoue : pas de score vaut mieux qu'un score inventé.
   async function autoScore(index_symbol, stock_symbol, duration_days, use_ex_action = false, rho_impl = null) {
     if (!(rho_impl > 0 && rho_impl < 1)) rho_impl = _canonAnchor(index_symbol, duration_days);
     const key = _scoreKey(index_symbol, stock_symbol, duration_days, use_ex_action, rho_impl);
     if (_scoreCache[key]) return _scoreCache[key];
     if (_scoreInflight[key]) return _scoreInflight[key];
     const p = (async () => {
-      try {
-        const b = { index_symbol, stock_symbol, duration_days, use_ex_action };
-        if (rho_impl > 0 && rho_impl < 1) b.rho_impl = rho_impl;
-        return await _postRetry('/stocks/auto-score', b);
-      } catch {
-        // Repli HONNÊTE : score de démo marqué comme tel, pour ne jamais faire
-        // passer un chiffre inventé pour un vrai calcul. L'UI affiche un badge.
-        const m = window.DXMock.autoScore(stock_symbol, rho_impl);
-        if (m && m.scoring) m.scoring.is_fallback = true;
-        return m;
-      }
+      const b = { index_symbol, stock_symbol, duration_days, use_ex_action };
+      if (rho_impl > 0 && rho_impl < 1) b.rho_impl = rho_impl;
+      return await _postRetry('/stocks/auto-score', b);
     })().then(r => { _scoreCache[key] = r; delete _scoreInflight[key]; return r; },
-            e => { delete _scoreInflight[key]; throw e; });
+            e => { delete _scoreInflight[key]; throw e; });   // échec : rien en cache, retenté au prochain appel
     _scoreInflight[key] = p;
     return p;
   }
 
   // Corrélation implicite d'un panier (formule CBOE, IV indice vs IV composants).
-  // Mémoïsée par (indice, durée, set de tickers). Retourne l'objet endpoint
+  // Mémoïsée par (indice, durée, tickers ET poids). Retourne l'objet endpoint
   // ({ rho_impl, rho_impl_vega, coverage, per_name, … }) ou null (→ score
   // retombe sur 0.65). Non-bloquant : jamais d'exception propagée.
   const _implCache = {};
   const _implInflight = {};
-  function _implKey(index, tickers, dur) { return [index, dur, (tickers || []).slice().sort().join(',')].join('|'); }
+  function _implKey(index, tickers, weights, dur) { return [index, dur, tickers.map((t, i) => t + ':' + ((weights && weights[i]) ?? '')).sort().join(',')].join('|'); }
   async function impliedCorrelation(index, tickers, weights, duration) {
     if (!Array.isArray(tickers) || tickers.length < 2) return null;
-    const key = _implKey(index, tickers, duration);
+    const key = _implKey(index, tickers, weights, duration);
     if (_implCache[key] !== undefined) return _implCache[key];
     if (_implInflight[key]) return _implInflight[key];
-    const p = (async () => {
-      try {
-        const r = await _post('/correlation/implied', { index, tickers, weights, duration });
-        if (r) return r;
-      } catch {}
-      // Repli hors-ligne/local : corrélation implicite mock (même formule).
-      return (window.DXMock && window.DXMock.impliedCorrelation) ? window.DXMock.impliedCorrelation(index, tickers, weights, duration) : null;
-    })().then(r => { _implCache[key] = r; delete _implInflight[key]; return r; },
-            e => { delete _implInflight[key]; return null; });
+    const p = _post('/correlation/implied', { index, tickers, weights, duration })
+      .then(r => { if (r && r.rho_impl != null) _implCache[key] = r; delete _implInflight[key]; return r; },
+            () => { delete _implInflight[key]; return null; });
     _implInflight[key] = p;
     return p;
   }
-  // Lecture synchrone du score déjà calculé (null si pas encore en cache).
-  // Lit la clé de l'ancre CANONIQUE — pas la clé « default ». Sans ça, cette
-  // fonction ignorait tous les scores correctement ancrés (jamais rangés sous
-  // « default ») et ne pouvait ramener QUE des scores calculés au fail-safe 0,65,
-  // qu'elle servait ensuite à la table de l'indice et au Builder : un score gonflé
-  // d'une liste contaminait des écrans qui, eux, étaient justes.
-  function getCachedScore(index_symbol, stock_symbol, duration_days, use_ex_action = false) {
+  // Lecture synchrone du résultat complet déjà calculé (null si pas encore en cache) — sous
+  // l'ancre CANONIQUE uniquement : un score calculé au fail-safe 0,65 n'est pas comparable.
+  // Pour le score AFFICHÉ (modèle choisi, rang ALT), passer par DXStore.scoreOf.
+  function getCachedResult(index_symbol, stock_symbol, duration_days, use_ex_action = false) {
     const anchor = _canonAnchor(index_symbol, duration_days);
-    const r = _scoreCache[_scoreKey(index_symbol, stock_symbol, duration_days, use_ex_action, anchor)];
-    return r ? (r.scoring?.score ?? null) : null;
+    return _scoreCache[_scoreKey(index_symbol, stock_symbol, duration_days, use_ex_action, anchor)] || null;
   }
   function clearScoreCache() {
     for (const k in _scoreCache) delete _scoreCache[k];
@@ -226,7 +199,7 @@
   /* ── Lists ───────────────────────────────────────────────────────
      Si un utilisateur est connecté et Supabase configuré (window.DXCloud.enabled),
      les listes sont stockées/lues CÔTÉ SERVEUR (partagées entre appareils).
-     Sinon → localStorage (DXMock), comportement historique. Le format renvoyé
+     Sinon → localStorage (DXLocalLists), comportement historique. Le format renvoyé
      est identique dans les deux cas, donc l'UI ne change pas. */
   const _cloud = () => (window.DXCloud && window.DXCloud.enabled ? window.DXCloud : null);
   // Réveille l'activité (ActivityFeed) juste après une mutation → plus de latence.
@@ -235,24 +208,24 @@
   async function getLists() {
     const c = _cloud();
     // Connecté : en cas d'échec de lecture cloud, renvoyer une liste VIDE — surtout
-    // PAS le repli DXMock, qui afficherait les listes de démo « invité » et ferait
+    // PAS le repli local, qui afficherait les listes de démo « invité » et ferait
     // croire à une perte de données / un mode invité alors qu'on est bien connecté.
-    // Le repli DXMock ne vaut qu'en mode invité (c === null).
+    // Le repli local ne vaut qu'en mode invité (c === null).
     if (c) { try { return await c.lists.getAll(); } catch (e) { console.warn('cloud getLists', e); return []; } }
-    return window.DXMock.lists;
+    return window.DXLocalLists.lists;
   }
   async function createList(name, index_symbol, description = '') {
     const c = _cloud();
     // Connecté : l'écriture va au cloud et une erreur REMONTE à l'UI. Pas de repli
     // local silencieux — sinon la liste partirait dans le store invité (dx-lists)
-    // et « réapparaîtrait » hors compte. Le repli DXMock ne sert qu'en mode invité.
+    // et « réapparaîtrait » hors compte. Le repli local ne sert qu'en mode invité.
     if (c) { const r = await c.lists.create(name, index_symbol, description); _poke(); return r; }
-    return window.DXMock.createList(name, index_symbol, description);
+    return window.DXLocalLists.createList(name, index_symbol, description);
   }
   async function getList(id) {
     const c = _cloud();
     if (c) { try { return await c.lists.get(id); } catch (e) { console.warn('cloud getList', e); } }
-    return window.DXMock.lists.find(l => l.id === id);
+    return window.DXLocalLists.lists.find(l => l.id === id);
   }
   async function updateList(id, name, description) {
     const c = _cloud();
@@ -264,7 +237,7 @@
     const c = _cloud();
     // Connecté : l'erreur remonte (ne jamais « supprimer » en local une liste cloud).
     if (c) { const r = await c.lists.remove(id); _poke(); return r; }
-    return window.DXMock.deleteList(id);
+    return window.DXLocalLists.deleteList(id);
   }
   // Affecte une liste à un groupe (chaîne libre) ou null (aucun groupe).
   // Cloud : colonne lists.group_name (voir SUPABASE_SETUP.md). On laisse REMONTER
@@ -284,7 +257,7 @@
       _poke();
       return r;
     }
-    return window.DXMock.setListGroup(id, group);
+    return window.DXLocalLists.setListGroup(id, group);
   }
   async function renameList(id, name) {
     const c = _cloud();
@@ -296,34 +269,30 @@
       _poke();
       return r;
     }
-    return window.DXMock.renameList(id, name);
+    return window.DXLocalLists.renameList(id, name);
   }
   async function addListItem(id, ticker, score_data, notes = '') {
     const c = _cloud();
     // Connecté : l'erreur remonte (l'ajout ne doit pas atterrir dans le store invité).
     if (c) { const r = await c.lists.addItem(id, ticker, score_data); _poke(); return r; }
-    return window.DXMock.addListItem(id, ticker, score_data);
+    return window.DXLocalLists.addListItem(id, ticker, score_data);
   }
   async function removeListItem(id, ticker) {
     const c = _cloud();
     // Connecté : l'erreur remonte (pas de mutation locale silencieuse).
     if (c) { const r = await c.lists.removeItem(id, ticker); _poke(); return r; }
-    return window.DXMock.removeListItem(id, ticker);
-  }
-  async function getListAnalysis(id) {
-    try { return await _get('/lists/' + id + '/analysis'); }
-    catch { return window.DXMock.getListAnalysis(id); }
+    return window.DXLocalLists.removeListItem(id, ticker);
   }
   async function exportList(id) {
     const c = _cloud();
     if (c) { try { const l = await c.lists.get(id); return new Blob([JSON.stringify(l, null, 2)], { type: 'application/json' }); } catch (e) { console.warn('cloud exportList', e); } }
-    const list = window.DXMock.lists.find(l => l.id === id) || window.DXMock.lists[0];
+    const list = window.DXLocalLists.lists.find(l => l.id === id);
     return new Blob([JSON.stringify(list, null, 2)], { type: 'application/json' });
   }
   async function exportAllLists() {
     const c = _cloud();
     if (c) { try { const ls = await c.lists.getAll(); return new Blob([JSON.stringify(ls, null, 2)], { type: 'application/json' }); } catch (e) { console.warn('cloud exportAll', e); } }
-    return new Blob([JSON.stringify(window.DXMock.lists, null, 2)], { type: 'application/json' });
+    return new Blob([JSON.stringify(window.DXLocalLists.lists, null, 2)], { type: 'application/json' });
   }
   async function importLists(file) {
     const parsed = JSON.parse(await file.text());
@@ -335,7 +304,7 @@
       window.dispatchEvent(new CustomEvent('dx-lists-changed'));   // rafraîchit l'UI
       return { imported: res.imported, message: res.imported + ' liste(s) importée(s)' };
     }
-    return window.DXMock.importLists(parsed);
+    return window.DXLocalLists.importLists(parsed);
   }
 
   /* ── Partage de listes (tranche 3) ───────────────────────────────
@@ -401,46 +370,28 @@
   }
 
   /* ── Correlation ─────────────────────────────────────────────── */
-  async function getCorrelation(list_id, tickers, index_symbol) {
-    const body = { tickers: tickers || [], index: index_symbol || 'SPX', days: 60 };
-    try { return await _post('/correlation/matrix', body); }
-    catch {
-      // Repli HONNÊTE : corrélation de démo MARQUÉE is_fallback. Ses chiffres sont
-      // identiques sur tous les indices (ρ 0,52 / prime +7,0) — l'UI ne doit JAMAIS
-      // les présenter comme une mesure réelle (cf. le même patron sur autoScore).
-      return { ...window.DXMock.correlation, is_fallback: true };
-    }
+  // Corrélation RÉALISÉE d'un panier (matrice, moyenne, et historique si demandé). null si
+  // indisponible. L'implicite n'est pas ici : c'est l'ancre (DXStore.resolveRhoImpl).
+  async function getCorrelation(tickers, index_symbol, { days = 60, history = false } = {}) {
+    try { return await _post('/correlation/matrix', { tickers: tickers || [], index: index_symbol || 'SPX', days, history }); }
+    catch { return null; }
   }
 
-  /* ── Backtest dispersion (approché, prix historiques) ─────────── */
+  /* ── Backtest dispersion (corrélation implicite réelle à chaque entrée) ── */
   async function backtestDispersion(tickers, index_symbol, horizon) {
     const body = { tickers: tickers || [], index: index_symbol || 'SPX', horizon: horizon || 30 };
     return await _postRetry('/backtest/dispersion', body, { retries: 1, timeoutMs: 22000 });
   }
 
   /* ── Baromètre de corrélation implicite (Pro) ─────────────────── */
-  async function correlationBarometer(tickers, index_symbol) {
-    const body = { tickers: tickers || [], index: index_symbol || 'SPX' };
-    return await _postRetry('/correlation/barometer', body, { retries: 1, timeoutMs: 22000 });
+  async function correlationBarometer(index_symbol) {
+    return await _postRetry('/correlation/barometer', { index: index_symbol || 'SPX' }, { retries: 1, timeoutMs: 22000 });
   }
 
   /* ── Calendrier des résultats (Pro) ───────────────────────────── */
   async function earningsCalendar(tickers, days) {
     const body = { tickers: tickers || [], days: days || 45 };
     return await _postRetry('/earnings/calendar', body, { retries: 1, timeoutMs: 12000 });
-  }
-
-  /* ── Strategy ────────────────────────────────────────────────── */
-  async function buildStrategy(list_id, strategy_type, sizing_method, index_contracts, duration_days, delta_neutral) {
-    try {
-      return await _post('/strategy/build', { list_id, strategy_type, sizing_method, index_contracts, duration_days, delta_neutral });
-    } catch {
-      return window.DXMock.strategy;
-    }
-  }
-  async function getSavedStrategy(list_id) {
-    try { return await _get('/strategy/saved/' + list_id); }
-    catch { return window.DXMock.strategy; }
   }
 
   /* ── Stratégies construites localement (Builder / Construction) ─────
@@ -672,22 +623,18 @@
     try { return await _post('/vol/ticker', { ticker, index: index || 'SPX' }); }
     catch { return null; }
   }
+  // Volatilités d'un panier, dans l'ordre demandé. L'API en traite 20 à la fois : on découpe, sinon
+  // le 21e titre et les suivants disparaissaient sans rien dire. null si tout a échoué.
   async function getBatchVol(tickers, index) {
-    try { return await _post('/vol/ticker', { tickers, index: index || 'SPX' }); }
-    catch { return null; }
-  }
-
-  /* ── Risk ────────────────────────────────────────────────────── */
-  async function getRisk(list_id, tickers, index_symbol, duration) {
-    const body = { tickers: tickers || [], index: index_symbol || 'SPX', duration: duration || 30 };
-    try { return await _post('/risk/portfolio', body); }
-    catch { return window.DXMock.risk; }
-  }
-
-  /* ── Monitor / Checklist ─────────────────────────────────────── */
-  async function getChecklist(list_id) {
-    try { return await _get('/monitor/checklist/' + list_id); }
-    catch { return window.DXMock.checklist; }
+    const parts = [];
+    for (let i = 0; i < (tickers || []).length; i += 20) parts.push(tickers.slice(i, i + 20));
+    const res = await Promise.all(parts.map(t => _post('/vol/ticker', { tickers: t, index: index || 'SPX' }).catch(() => null)));
+    const ok = res.filter(Boolean);
+    if (!ok.length) return null;
+    const byDay = new Map();   // HV moyenne du panier : chaque lot pèse son nombre de titres
+    ok.forEach(r => (r.basket_hv || []).forEach(p => { const x = byDay.get(p.d) || [0, 0]; byDay.set(p.d, [x[0] + p.hv * p.n, x[1] + p.n]); }));
+    const basket_hv = [...byDay].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([d, [sum, n]]) => ({ d, hv: sum / n, n }));
+    return { ...ok[0], results: ok.flatMap(r => r.results || []), basket_hv };
   }
 
   /* ── Positions locales (repli sans backend serveur) ─────────────
@@ -932,22 +879,20 @@
   /* ── Expose ──────────────────────────────────────────────────── */
   window.DXApi = {
     checkHealth, isConnected,
-    getIndices, getIndex, getSnapshot, getComponents, getSources,
+    getIndices, getIndex, getSnapshot, getComponents,
     batchQuotes, getMarketCaps,
-    autoScore, getCachedScore, clearScoreCache, getOptionAtm, impliedCorrelation,
+    autoScore, getCachedResult, clearScoreCache, getOptionAtm, impliedCorrelation,
     getLists, createList, getList, updateList, deleteList, setListGroup, renameList,
-    addListItem, removeListItem, getListAnalysis,
+    addListItem, removeListItem,
     exportList, exportAllLists, importLists,
     getSharedLists, getListShares, shareList, setShareRole, revokeShare, getListAudit, getGlobalActivity, getNotifications,
     createShareLink, getShareLinks, revokeShareLink, redeemShareLink,
     getCorrelation, backtestDispersion, correlationBarometer, earningsCalendar,
     getTickerVol, getBatchVol,
-    buildStrategy, getSavedStrategy,
     localStrategies, saveStrategy, deleteLocalStrategy, strategyMetrics,
     strategyName, renameStrategy, setStrategyGroup,
     previousStrategy, restoreStrategy,
-    getRisk,
-    getChecklist, commitPosition,
+    commitPosition,
     getPositions, getPosition, snapshotPosition, closePosition, deletePosition, reprice, renamePosition,
     setPositionGroup,
   };

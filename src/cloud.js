@@ -1,9 +1,9 @@
 // ── Couche cloud (Supabase) : auth + listes synchronisées côté serveur ──────
 // Non-cassant : SANS les variables d'env VITE_SUPABASE_*, le client reste null,
 // DXCloud.configured = false, et l'app fonctionne exactement comme avant
-// (localStorage via DXMock). Dès que les clés sont présentes ET qu'un
+// (localStorage via DXLocalLists). Dès que les clés sont présentes ET qu'un
 // utilisateur est connecté, DXCloud.enabled devient true et js/api.js route
-// les listes vers Supabase. Les données sont façonnées au format DXMock pour
+// les listes vers Supabase. Les données sont façonnées au format DXLocalLists pour
 // que l'UI ne change pas.
 import { createClient } from '@supabase/supabase-js';
 
@@ -276,18 +276,16 @@ const auth = {
   async signOut() { if (supa) await supa.auth.signOut(); },
 };
 
-// ── Listes (façonnées comme DXMock) ─────────────────────────────────────────
+// ── Listes (façonnées comme DXLocalLists) ─────────────────────────────────────────
 function shapeItem(r) {
   return { ticker: r.ticker, weight: r.weight ?? null, score: r.score ?? null, score_data: r.score_data || null, added: (r.added_at || '').slice(0, 10) };
 }
 function shapeList(l, items) {
   const its = (items || []).map(shapeItem);
-  const sc = its.map(i => i.score).filter(s => s != null);
   return {
     id: l.id, name: l.name, index_symbol: l.index_symbol, description: l.description || '',
     group_name: l.group_name || null,   // groupe (colonne optionnelle) ; null si absent
     n_items: its.length,
-    avg_score: sc.length ? Math.round(sc.reduce((a, b) => a + b, 0) / sc.length) : 0,
     created_at: (l.created_at || '').slice(0, 10),
     updated_at: (l.updated_at || '').slice(0, 10),
     items: its,

@@ -112,6 +112,8 @@ create table if not exists public.iv_history (
   iv numeric not null,
   primary key (symbol, d)
 );
+-- La même table garde la corrélation implicite quotidienne des indices, sous « RHO:SPX », « RHO:NDX » et
+-- « RHO:DJI » (iv = ρ entre 0 et 1) : c'est ce qui prolonge l'historique du baromètre. Rien à créer.
 alter table public.iv_history enable row level security;
 -- Aucune policy publique : seule la clé "service_role" (serveur) y accède.
 

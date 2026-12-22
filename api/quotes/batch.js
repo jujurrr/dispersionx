@@ -1,9 +1,12 @@
-// POST { symbols: [...] } → [{ ticker, price, day, week }]
-// Cascade : Finnhub (temps réel) → Alpaca iex (15min délai)
+// POST { symbols: [...] } → [{ ticker, price, day, week, currency?, price_local? }]
+// Titres US : Finnhub (temps réel) → Alpaca iex (15min délai).
+// Titres européens (MC.PA, SAP.DE…), absents de ces deux sources : Yahoo. `price` est TOUJOURS en
+// dollars, la base de tous les calculs du site ; le cours affiché à la bourse est dans `price_local`.
 export const config = { runtime: 'edge' };
 
 import { cleanSymbols } from '../_lib/symbols.js';
 import { allow, tooMany } from '../_lib/ratelimit.js';
+import { fetchUsdEur, isEuroTicker } from '../_lib/fx.js';
 
 const FINNHUB_BASE = 'https://finnhub.io/api/v1';
 const DATA_BASE = 'https://data.alpaca.markets';
@@ -44,6 +47,23 @@ async function fetchWeekCloseYahoo(ticker) {
     if (valid.length < 2) return null;
     return valid[Math.max(0, valid.length - 6)]; // ~5 jours de bourse en arrière
   } catch { return null; }
+}
+
+async function fetchEuro(symbols) {
+  if (!symbols.length) return [];
+  const fx = await fetchUsdEur();
+  const out = await Promise.all(symbols.map(async sym => {
+    try {
+      const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=10d`,
+        { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(6000) });
+      const res = r.ok ? (await r.json())?.chart?.result?.[0] : null;
+      const closes = (res?.indicators?.quote?.[0]?.close || []).filter(c => c > 0), local = res?.meta?.regularMarketPrice;
+      if (!(local > 0) || res.meta.currency !== 'EUR' || !fx) return null;
+      const pct = (ref) => ref > 0 ? ((local / ref - 1) * 100).toFixed(2) : null;
+      return { ticker: sym, price: (local / fx.usd_eur).toFixed(2), day: pct(closes.at(-2)), week: pct(closes.at(-6) ?? closes[0]), currency: 'EUR', price_local: local.toFixed(2) };
+    } catch { return null; }
+  }));
+  return out.filter(Boolean);
 }
 
 // Enrichit week=null avec Yahoo Finance pour les résultats manquants
@@ -92,21 +112,7 @@ async function fetchAlpaca(symbols) {
   });
 }
 
-export default async (req) => {
-  if (!allow(req, { limit: 60, windowMs: 10000 })) return tooMany();
-  let symbols = [];
-  try {
-    const body = await req.json();
-    symbols = body.symbols || [];
-  } catch {
-    const u = new URL(req.url);
-    symbols = (u.searchParams.get('symbols') || '').split(',').filter(Boolean);
-  }
-  // Normalise, valide le format (anti-injection dans les URLs fournisseurs) et
-  // PLAFONNE le lot à 100 symboles (anti-abus / coût fournisseur).
-  symbols = cleanSymbols(symbols, 100);
-  if (!symbols.length) return Response.json([], { status: 200 });
-
+async function fetchUs(symbols) {
   const finnhubKey = process.env.FINNHUB_API_KEY;
 
   if (finnhubKey) {
@@ -146,23 +152,41 @@ export default async (req) => {
               const alpacaFill = await fetchAlpaca(missing);
               const filled = (alpacaFill || []).filter(r => r.price != null);
               await enrichWeekYahoo(filled);
-              return Response.json([...valid, ...filled], { status: 200 });
+              return [...valid, ...filled];
             } catch { /* retourne ce qu'on a */ }
           }
         }
-        return Response.json(valid, { status: 200 });
+        return valid;
       }
     } catch { /* fallback Alpaca */ }
   }
 
   if (!process.env.ALPACA_API_KEY_ID || !process.env.ALPACA_API_SECRET_KEY) {
-    return Response.json({ error: 'no_keys' }, { status: 503 });
+    return null;
   }
+  const out = await fetchAlpaca(symbols);
+  await enrichWeekYahoo(out || []);
+  return out;
+}
+
+export default async (req) => {
+  if (!allow(req, { limit: 60, windowMs: 10000 })) return tooMany();
+  let symbols = [];
   try {
-    const out = await fetchAlpaca(symbols);
-    await enrichWeekYahoo(out || []);
-    return Response.json(out, { status: 200 });
-  } catch (e) {
-    return Response.json({ error: String(e) }, { status: 502 });
+    const body = await req.json();
+    symbols = body.symbols || [];
+  } catch {
+    const u = new URL(req.url);
+    symbols = (u.searchParams.get('symbols') || '').split(',').filter(Boolean);
   }
+  // Normalise, valide le format (anti-injection dans les URLs fournisseurs) et
+  // PLAFONNE le lot à 100 symboles (anti-abus / coût fournisseur).
+  symbols = cleanSymbols(symbols, 100);
+  if (!symbols.length) return Response.json([], { status: 200 });
+
+  const euro = symbols.filter(isEuroTicker), us = symbols.filter(s => !isEuroTicker(s));
+  const [a, b] = await Promise.all([us.length ? fetchUs(us).catch(() => null) : [], fetchEuro(euro)]);
+  if (!a && !b.length) return Response.json({ error: 'no_quotes' }, { status: 502 });
+  // Un titre sans cours est OMIS : un `price: null` se transformait en 100 $ dans les calculs.
+  return Response.json([...(a || []), ...b].filter(q => q.price != null), { status: 200 });
 };

@@ -494,10 +494,11 @@ function ContribChart({ matrixTickers, matrix, rhoImpl }) {
   const pool = compPos.length >= 2 ? compPos : matrixTickers.map((_, i) => i);
   // ρ̄ du composant = corrélation moyenne avec les AUTRES composants (hors indice).
   const items = pool.map(i => {
-    const others = pool.filter(j => j !== i).map(j => matrix[i][j]);
-    const avgRho = others.reduce((a, b) => a + b, 0) / Math.max(1, others.length);
+    const others = pool.filter(j => j !== i && matrix[i][j] != null).map(j => matrix[i][j]);
+    if (!others.length) return null;
+    const avgRho = others.reduce((a, b) => a + b, 0) / others.length;
     return { ticker: matrixTickers[i], avgRho, contrib: rhoImpl - avgRho };
-  }).sort((a, b) => b.contrib - a.contrib);
+  }).filter(Boolean).sort((a, b) => b.contrib - a.contrib);
 
   const maxAbs = Math.max(...items.map(it => Math.abs(it.contrib)), 0.01);
 
@@ -571,20 +572,15 @@ function SectorChart({ matrixTickers, matrix, rhoImpl }) {
   });
 
   const rows = Object.entries(sectorBuckets).map(([sec, members]) => {
-    const indices = members.map(m => m.idx);
-    let avgRho;
-    if (indices.length === 1) {
-      const others = compCols.filter(j => j !== indices[0]).map(j => matrix[indices[0]][j]);
-      avgRho = others.reduce((a, b) => a + b, 0) / Math.max(1, others.length);
-    } else {
-      let sum = 0, cnt = 0;
-      for (let i = 0; i < indices.length; i++)
-        for (let j = i + 1; j < indices.length; j++)
-          { sum += matrix[indices[i]][indices[j]]; cnt++; }
-      avgRho = cnt > 0 ? sum / cnt : 0;
-    }
+    // Paires du secteur ; secteur à un seul titre : ses paires avec le reste du panier.
+    const ix = members.map(m => m.idx), pairs = [];
+    if (ix.length === 1) compCols.forEach(j => { if (j !== ix[0]) pairs.push(matrix[ix[0]][j]); });
+    else ix.forEach((a, k) => ix.slice(k + 1).forEach(b => pairs.push(matrix[a][b])));
+    const known = pairs.filter(v => v != null);
+    if (!known.length) return null;
+    const avgRho = known.reduce((a, b) => a + b, 0) / known.length;
     return { sector: sec, tickers: members.map(m => m.ticker), avgRho, prime: rhoImpl - avgRho };
-  }).sort((a, b) => b.prime - a.prime);
+  }).filter(Boolean).sort((a, b) => b.prime - a.prime);
 
   const maxPrime = Math.max(...rows.map(r => Math.abs(r.prime)), 0.01);
 
@@ -633,19 +629,9 @@ function SingleTickerCorr({ ctx, onCtx, lists, mode }) {
     if (!ticker) return;
     setLoading(true); setVol(null);
 
-    // Fallback : données de référence pour n'importe quel ticker (connu ou
-    // importé). Une action d'une liste basée sur cet indice s'affiche donc
-    // toujours, sans message « ne fait pas partie de l'indice ».
-    const fallback = () => window.DXMock?.synthVol ? window.DXMock.synthVol(ticker, index) : null;
     DXApi.getTickerVol(ticker, index)
-      .then(d => {
-        setVol((d && !d.error) ? d : fallback());
-        setLoading(false);
-      })
-      .catch(() => {
-        setVol(fallback());
-        setLoading(false);
-      });
+      .then(d => { setVol(d && !d.error ? d : null); setLoading(false); })
+      .catch(() => { setVol(null); setLoading(false); });
   }, [ticker, index]);
 
   // onClear doit tout réinitialiser (pas juste ticker:null)
@@ -658,7 +644,7 @@ function SingleTickerCorr({ ctx, onCtx, lists, mode }) {
       <window.DXLoader title="Chargement de la corrélation" steps={[
         'Cours historiques des sous-jacents…',
         'Corrélation réalisée sur la fenêtre…',
-        'Corrélation implicite via le VIX…',
+        'Beta et volatilité du titre…',
       ]} />
     ) : (
       <div style={{ padding: 80, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>
@@ -673,7 +659,7 @@ function SingleTickerCorr({ ctx, onCtx, lists, mode }) {
       <div style={{ padding: 40, textAlign: 'center', background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)' }}>
         <div style={{ font: 'var(--type-h3)', color: 'var(--text)', marginBottom: 8 }}>Données non disponibles pour {ticker} / {index}</div>
         <p style={{ font: 'var(--type-body)', color: 'var(--text-muted)', maxWidth: 400, margin: '0 auto 16px' }}>
-          Ce ticker n'est pas disponible dans l'indice {index}. Essayez un autre indice ou une action connue de cet indice.
+          Symbole inconnu, coté depuis trop peu de temps, ou source de cours momentanément injoignable.
         </p>
         <button onClick={handleClear} style={{ padding: '8px 20px', font: '600 13px/1 var(--font-sans)', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: 'var(--radius)', cursor: 'pointer' }}>
           ← Nouvelle recherche
@@ -687,7 +673,7 @@ function SingleTickerCorr({ ctx, onCtx, lists, mode }) {
   const corr = V.correlation ?? null;
   const hv30 = V.hv30 ?? null;
   const iv   = V.iv_est ?? null;
-  const isMock = V.source === 'reference';
+  const ivReal = V.iv_atm != null;
 
   const corrTone  = corr == null ? 'var(--text-muted)' : corr > 0.75 ? 'var(--neg-bright)' : corr > 0.5 ? 'var(--warn)' : 'var(--pos-bright)';
   const corrLabel = corr == null ? '—' : corr > 0.75 ? 'Élevée' : corr > 0.5 ? 'Modérée' : 'Faible';
@@ -703,14 +689,9 @@ function SingleTickerCorr({ ctx, onCtx, lists, mode }) {
             <span style={{ color: 'var(--accent-hover)' }}>{ticker}</span> vs {index}
           </h1>
           <p style={{ font: 'var(--type-body)', color: 'var(--text-muted)', margin: 0 }}>
-            Corrélation &amp; beta · {isMock ? 'Données de référence (indices)' : 'Yahoo Finance · 90 jours'}
+            Corrélation &amp; beta · Yahoo Finance · 90 séances
           </p>
         </div>
-        {isMock && (
-          <div style={{ padding: '5px 10px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', font: 'var(--type-caption)', color: 'var(--text-dim)' }}>
-            Données de référence
-          </div>
-        )}
       </div>
 
       {/* Métriques */}
@@ -718,7 +699,7 @@ function SingleTickerCorr({ ctx, onCtx, lists, mode }) {
         <MetricCard label={`ρ vs ${index}`} value={corr != null ? corr.toFixed(2) : '—'} accent={corrTone} hint={corrLabel} />
         <MetricCard label={`β vs ${index}`} value={beta != null ? beta.toFixed(2) : '—'} accent="var(--info)" hint={betaLabel} />
         <MetricCard label="HV 30j" value={hv30 != null ? hv30.toFixed(1) : '—'} unit="%" accent="var(--text-soft)" hint="Volatilité réalisée" />
-        <MetricCard label="IV Est." value={iv != null ? iv.toFixed(1) : '—'} unit="%" accent="var(--warn)" hint="Impl. ≈ HV×1.12" />
+        <MetricCard label={ivReal ? 'IV 30j' : 'IV estimée'} value={iv != null ? iv.toFixed(1) : '—'} unit="%" accent="var(--warn)" hint={ivReal ? 'Options cotées, différé 15 min' : "Déduite de la HV : pas d'options accessibles"} />
       </div>
 
       {/* Interprétation */}
@@ -793,7 +774,9 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
   const { MetricCard, Badge, WarningPanel, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
   const [data, setData] = React.useState(null);
   const [loading, setLoading] = React.useState(true);
-  const [implRho, setImplRho] = React.useState(null);   // ρ implicite RÉELLE (CBOE/IV) du panier
+  const [implRho, setImplRho] = React.useState(null);   // ancre de l'INDICE (DXStore), null si non mesurable
+  const [failed, setFailed] = React.useState(null);     // 'few' (< 2 actions) | 'source' (cours injoignables)
+  const [attempt, setAttempt] = React.useState(0);
 
   // Contexte de module ou paramètre direct de navigation
   const listId    = listIdParam || moduleCtx?.listId || null;
@@ -814,33 +797,30 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
     }
   }, [listIdParam, lists, embedded]);   // eslint-disable-line react-hooks/exhaustive-deps
 
-  const DEMO_TICKERS = ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'META', 'AMZN'];
-
   // Hook de chargement liste — toujours appelé, garde conditionnelle à l'intérieur
   React.useEffect(() => {
     if (!listId) return;
-    setImplRho(null);
-    const resolve = DXApi.getList(listId).then(list => {
+    let dead = false;
+    setImplRho(null); setData(null); setFailed(null); setLoading(true);
+    DXApi.getList(listId).then(async list => {
       const tickers = (list?.items || []).map(i => i.ticker).filter(Boolean);
       const index   = list?.index_symbol || ctx.listIndex || 'SPX';
+      if (tickers.length < 2) return 'few';
       // ρ implicite = ANCRE DE L'INDICE (invariant « une seule ancre par indice »), PAS le sous-panier
       // de la liste. Sur une petite liste (le finder en produit de 5-15 noms) la formule CBOE sur le
       // sous-panier S'EFFONDRE (Σwᵢ²σᵢ² décroît en 1/N → clamp 0,05) → prime négative absurde → le
       // Régime conclut « pas de bon régime » à tort. L'ancre d'indice est le VRAI prix de la corrélation,
-      // cohérente avec le score et le finder. Repli sur la liste seulement si assez grande (≥ 12 noms).
+      // cohérente avec le score et le finder. Non mesurable (CAC, DAX) → pas de prime, jamais une valeur
+      // par défaut.
       if (window.DXStore && window.DXStore.resolveRhoImpl) {
-        window.DXStore.resolveRhoImpl(index, 30).then(a => { if (a != null) setImplRho(a); }).catch(() => {});
-      } else if (tickers.length >= 12) {
-        DXApi.impliedCorrelation(index, tickers, null, 30).then(r => { if (r && r.rho_impl != null) setImplRho(r.rho_impl); }).catch(() => {});
+        window.DXStore.resolveRhoImpl(index, 30).then(a => { if (!dead && a != null) setImplRho(a); }).catch(() => {});
       }
-      if (tickers.length < 2) return DXApi.getCorrelation(null, DEMO_TICKERS, index);
-      return DXApi.getCorrelation(listId, tickers, index);
-    });
-    resolve.then(d => { setData(d); setLoading(false); }).catch(() => {
-      setData(window.DXData?.corr);
-      setLoading(false);
-    });
-  }, [listId]);
+      const d = await DXApi.getCorrelation(tickers, index, { history: view === 'corr' });
+      if (!dead && d) setData({ ...d, index, nList: tickers.length });
+      return d ? null : 'source';
+    }).catch(() => 'source').then(f => { if (!dead) { setFailed(f || null); setLoading(false); } });
+    return () => { dead = true; };
+  }, [listId, attempt]);
 
   // Mode ticker individuel
   if (tickerMode) {
@@ -863,12 +843,13 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
         title={view === 'regime' ? 'Régime & Structure' : 'Correlation Lab'}
         subtitle={view === 'regime'
           ? 'Situez la prime de corrélation dans son historique, la structure que la théorie favorise selon le régime, et la forme du skew/terme — pour une liste sélectionnée.'
-          : 'Calculez la matrice de corrélation réalisée et la prime de corrélation implicite (via VIX) pour une liste sélectionnée.'}
+          : 'Calculez la matrice de corrélation réalisée et la prime de corrélation (options cotées) pour une liste sélectionnée.'}
       />
     );
   }
 
   const cellColor = (v) => {
+    if (v == null) return 'var(--bg-elevated)';
     if (v >= 0.999) return 'var(--bg-elevated)';
     const t = Math.max(0, Math.min(1, (v - 0.3) / 0.5));
     return t < 0.5
@@ -880,25 +861,27 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
     ? <window.DXLoader title="Chargement de la corrélation" steps={['Cours historiques…', 'Corrélation réalisée et implicite…']} />
     : <div style={{ padding: 80, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>Chargement…</div>;
 
-  const C = data || {};
-  // ρ implicite = vraie corrélation implicite CBOE (IV, vega-pondérée) si dispo,
-  // sinon proxy VIX de l'endpoint matrice, sinon défaut. Cohérent score/finder.
-  const rhoImpl = implRho != null ? implRho : (C.rho_impl ?? 0.52);
-  const rhoReal = C.rho_real ?? 0.45;
-  // Prime de corrélation = (ρ implicite − ρ̂ réalisée) en points.
-  const prime = ((rhoImpl - rhoReal) * 100).toFixed(1);
-  const matrixTickers = C.matrixTickers || ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'META'];
-  const rawMatrix = C.matrix;
-  const matrix = Array.isArray(rawMatrix) ? rawMatrix
-    : (rawMatrix?.values || matrixTickers.map((_, i) => matrixTickers.map((_, j) => i === j ? 1 : 0.45)));
-  const history = C.history || [];
+  if (!data) return (
+    <div style={{ padding: 60, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>
+      {failed === 'few' ? 'Il faut au moins deux actions pour mesurer une corrélation.' : 'Cours historiques indisponibles pour le moment.'}
+      <div style={{ marginTop: 14 }}>
+        <button onClick={() => failed === 'few' ? onNav && onNav('list-detail', { listId }) : setAttempt(a => a + 1)} style={{ font: '600 12px/1 var(--font-sans)', padding: '9px 18px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>{failed === 'few' ? 'Compléter la liste' : 'Réessayer'}</button>
+      </div>
+    </div>
+  );
+
+  const C = data, { matrixTickers, matrix, history } = C;
+  const rhoImpl = implRho, rhoReal = C.rho_real;
+  // Prime de corrélation = (ρ implicite − ρ̂ réalisée) en points. null tant que l'implicite manque.
+  const prime = rhoImpl != null ? Number(((rhoImpl - rhoReal) * 100).toFixed(1)) : null;
+  const noImpl = `Corrélation implicite de ${C.index} non mesurable : ses composants n'ont pas d'options accessibles, ou la source ne répond pas.`;
 
   // ── Playbook régime→structure (module A) : entrées 100 % dérivées de ce que le
   //    Lab calcule déjà — percentile de prime (régime) + skew/terme de la liste. ──
-  const rgKey        = (ctx.listIndex || C.index || 'SPX').toUpperCase();
+  const rgKey        = C.index.toUpperCase();
   const rgBase       = CORR_BASELINE[rgKey];
-  const rgPremiumPts = (rhoImpl - rhoReal) * 100;
-  const rgPremiumPct = rgBase ? pctRank(rgPremiumPts, rgBase.premiumPts) : null;
+  const rgPremiumPts = prime;
+  const rgPremiumPct = rgBase && prime != null ? pctRank(rgPremiumPts, rgBase.premiumPts) : null;
   const rgMap        = listCorrMap(matrixTickers, rgKey, rhoImpl) || CORR_MAP[rgKey] || null;
 
   return (
@@ -933,21 +916,21 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
 
       {/* Métriques */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
-        <MetricCard label="ρ implicite"         value={rhoImpl.toFixed(2)} accent="var(--accent)"
+        <MetricCard label="ρ implicite"         value={rhoImpl != null ? rhoImpl.toFixed(2) : '—'} accent="var(--accent)"
           hint="Corrélation « attendue » par le marché, déduite des IV d'options (indice vs composants, formule CBOE, vega-pondérée). Plus elle est élevée, plus le marché parie que les actions bougeront ensemble." />
         <MetricCard label="ρ̂ réalisée"          value={rhoReal.toFixed(2)} accent="var(--info)"
           hint="Corrélation réellement observée entre les composants sur la période récente (mesurée sur les cours). C'est le comportement passé." />
-        <MetricCard label="Prime de corrélation" value={(prime >= 0 ? '+' : '') + prime} unit="pts" delta={C.delta || ''} accent="var(--pos)"
+        <MetricCard label="Prime de corrélation" value={prime != null ? (prime >= 0 ? '+' : '') + prime.toFixed(1) : '—'} unit={prime != null ? 'pts' : ''} accent={prime == null ? 'var(--text-muted)' : prime > 0 ? 'var(--pos)' : 'var(--neg)'}
           hint="Écart entre corrélation implicite et réalisée (en points). Positif = le marché « sur-price » la corrélation → contexte favorable à une dispersion (on parie que les actions se décorrèlent)." />
-        <MetricCard label="Lecture" value={parseFloat(prime) > 3 ? 'Favorable' : parseFloat(prime) > 0 ? 'Neutre' : 'Défavorable'}
-          accent={parseFloat(prime) > 3 ? 'var(--pos)' : parseFloat(prime) > 0 ? 'var(--warn)' : 'var(--neg)'}
+        <MetricCard label="Lecture" value={prime == null ? 'Non mesurable' : prime > 3 ? 'Favorable' : prime > 0 ? 'Neutre' : 'Défavorable'}
+          accent={prime == null ? 'var(--text-muted)' : prime > 3 ? 'var(--pos)' : prime > 0 ? 'var(--warn)' : 'var(--neg)'}
           hint="Synthèse du signal : Favorable si la prime dépasse ~3 pts, Neutre si elle est légèrement positive, Défavorable si négative." />
       </div>
 
       {/* ── Écran « Régime & Structure » : régime + playbook (+ skew/terme plus bas) ── */}
       {view === 'regime' && (<>
         {/* Régime : la prime du jour située dans son historique */}
-        <CorrRegime premium={(rhoImpl - rhoReal) * 100} index={ctx.listIndex || C.index} mode={mode} onNav={onNav} />
+        <CorrRegime premium={prime} index={C.index} mode={mode} onNav={onNav} />
         {/* Playbook : structure recommandée selon le régime + checklist de pré-trade */}
         <RegimePlaybook premiumPct={rgPremiumPct} premium={rgPremiumPts} skew={rgMap?.skew} term={rgMap?.term} mode={mode} onNav={onNav} listId={ctx.listId} onStructure={onStructure} duration={duration} />
       </>)}
@@ -965,7 +948,7 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
         <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: 18 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
             <h3 style={{ font: 'var(--type-h3)', color: 'var(--text)', margin: 0 }}>Matrice de corrélation réalisée</h3>
-            <Badge tone="neutral" size="sm">60 jours</Badge>
+            <Badge tone="neutral" size="sm">{C.nList > matrixTickers.length ? `${matrixTickers.length} titres sur ${C.nList} · ` : ''}{C.days} séances</Badge>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: `48px repeat(${matrixTickers.length}, 1fr)`, gap: 3 }}>
             <div />
@@ -974,9 +957,9 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
               <React.Fragment key={i}>
                 <div style={{ font: '600 9px/1 var(--font-mono)', color: 'var(--text-muted)', display: 'flex', alignItems: 'center' }}>{matrixTickers[i]}</div>
                 {row.map((v, j) => (
-                  <div key={j} title={`${matrixTickers[i]} · ${matrixTickers[j]} = ${v.toFixed(2)}`}
+                  <div key={j} title={`${matrixTickers[i]} · ${matrixTickers[j]} = ${v != null ? v.toFixed(2) : 'trop peu de séances communes'}`}
                     style={{ aspectRatio: '1', borderRadius: 3, background: cellColor(v), display: 'flex', alignItems: 'center', justifyContent: 'center', font: '600 10px/1 var(--font-mono)', color: i === j ? 'var(--text-dim)' : 'var(--text)' }}>
-                    {v.toFixed(2)}
+                    {v != null ? v.toFixed(2) : '—'}
                   </div>
                 ))}
               </React.Fragment>
@@ -990,11 +973,12 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, height: '100%' }}>
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: 20, display: 'flex', justifyContent: 'center' }}>
-            <PrimeGauge implied={rhoImpl} realized={rhoReal} size={240} />
+            {rhoImpl != null ? <PrimeGauge implied={rhoImpl} realized={rhoReal} size={240} />
+              : <div style={{ padding: '24px 0', font: 'var(--type-body-sm)', color: 'var(--text-muted)', textAlign: 'center' }}>{noImpl}</div>}
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {parseFloat(prime) > 3 && <Badge tone="pos" dot>Prime élevée</Badge>}
-            {parseFloat(prime) > 0 && <Badge tone="warn">Contexte favorable</Badge>}
+            {prime > 3 && <Badge tone="pos" dot>Prime élevée</Badge>}
+            {prime > 0 && prime <= 3 && <Badge tone="warn">Prime mince</Badge>}
             <Badge tone="neg">Risque sell-off corrélé</Badge>
           </div>
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: 18, flex: 1, overflow: 'auto' }}>
@@ -1002,7 +986,7 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
             <p style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', margin: '0 0 14px' }}>
               ρ implicite − ρ̄ du composant. Vert = apport positif à la dispersion.
             </p>
-            <ContribChart matrixTickers={matrixTickers} matrix={matrix} rhoImpl={rhoImpl} />
+            {rhoImpl != null ? <ContribChart matrixTickers={matrixTickers} matrix={matrix} rhoImpl={rhoImpl} /> : <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>Demande une corrélation implicite.</div>}
           </div>
         </div>
       </div>
@@ -1013,7 +997,7 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
         <p style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', margin: '0 0 14px' }}>
           ρ̄ moyenne intra-secteur. Secteurs à ρ̄ basse = meilleurs contributeurs à la dispersion.
         </p>
-        <SectorChart matrixTickers={matrixTickers} matrix={matrix} rhoImpl={rhoImpl} />
+        {rhoImpl != null ? <SectorChart matrixTickers={matrixTickers} matrix={matrix} rhoImpl={rhoImpl} /> : <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>{noImpl}</div>}
       </div>
 
       {/* Historique */}
@@ -1025,7 +1009,7 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
             <span style={{ color: 'var(--info)' }}>● réalisée</span>
           </div>
         </div>
-        <p style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', margin: '0 0 8px' }}>L'écart entre les deux courbes est la prime de corrélation.</p>
+        <p style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', margin: '0 0 8px' }}>ρ̂ réalisée : ce panier, 60 séances glissantes. ρ implicite : {C.index}, options cotées à chaque date{history.some(p => p.impl == null) ? ' ; interrompue là où aucun relevé n\'existe' : ''}.</p>
         {history.length >= 2 ? <HistoryChart data={history} /> : (
           <div style={{ padding: '32px 0', textAlign: 'center', color: 'var(--text-dim)', font: 'var(--type-caption)' }}>Historique insuffisant (min. 2 fenêtres)</div>
         )}
@@ -1034,7 +1018,7 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
 
       {/* Structure de la corrélation (skew + terme) — écran « Régime & Structure » */}
       {view === 'regime' && (
-      <CorrMap index={ctx.listIndex || C.index} mode={mode} tickers={matrixTickers} liveRho={rhoImpl} />
+      <CorrMap index={C.index} mode={mode} tickers={matrixTickers} liveRho={rhoImpl} />
       )}
 
       {/* Le risque à garder en tête — tout en bas */}
@@ -1051,44 +1035,13 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
   );
 }
 
+// Graphe partagé (croix de visée, infobulle). Un point sans implicite interrompt sa courbe.
 function HistoryChart({ data }) {
-  const w = 860, h = 200, padX = 36, padY = 24;
-  const all = data.flatMap(p => [p.impl, p.real]);
-  const min = Math.min(...all) - 0.04, max = Math.max(...all) + 0.04;
-  const xs = i => padX + (i / (data.length - 1)) * (w - padX * 2);
-  const ys = v => h - padY - ((v - min) / (max - min)) * (h - padY * 2);
-  const line = key => data.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xs(i)} ${ys(p[key])}`).join(' ');
+  const pts = data.map((p, i) => ({ ...p, gap: p.impl == null && i > 0 && data[i - 1].impl != null ? 'impl' : null }));
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} style={{ display: 'block' }}>
-      <defs>
-        <linearGradient id="corrPremGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="rgba(38,166,154,0.20)" />
-          <stop offset="100%" stopColor="rgba(38,166,154,0.01)" />
-        </linearGradient>
-      </defs>
-      {[0, 0.25, 0.5, 0.75, 1].map(g => {
-        const v = min + (max - min) * g;
-        return (
-          <g key={g}>
-            <line x1={padX} y1={ys(v)} x2={w - padX} y2={ys(v)} stroke="var(--border-subtle)" />
-            <text x={4} y={ys(v) + 3} fontSize="9" fontFamily="var(--font-mono)" fill="var(--text-dim)">{v.toFixed(2)}</text>
-          </g>
-        );
-      })}
-      <path
-        d={`${line('impl')} L ${xs(data.length - 1)} ${ys(data[data.length - 1].real)} ${[...data].reverse().map((p, i) => `L ${xs(data.length - 1 - i)} ${ys(p.real)}`).join(' ')} Z`}
-        fill="url(#corrPremGrad)"
-      />
-      <path d={line('real')} fill="none" stroke="var(--info)" strokeWidth="2.5" />
-      <path d={line('impl')} fill="none" stroke="var(--accent-hover)" strokeWidth="2.5" />
-      {data.map((p, i) => (
-        <g key={i}>
-          <circle cx={xs(i)} cy={ys(p.impl)} r="2.5" fill="var(--accent-hover)" />
-          <circle cx={xs(i)} cy={ys(p.real)} r="2.5" fill="var(--info)" />
-          <text x={xs(i)} y={h - 5} fontSize="9" fontFamily="var(--font-mono)" fill="var(--text-dim)" textAnchor="middle">{p.d}</text>
-        </g>
-      ))}
-    </svg>
+    <window.DXChart data={pts} xKey="d" height={200} padFrac={0.14} yAxisWidth={42} zoom
+      lines={[{ key: 'impl', color: 'var(--accent-hover)', label: 'ρ implicite' }, { key: 'real', color: 'var(--info)', label: 'ρ̂ réalisée' }]}
+      yFmt={v => v.toFixed(2)} xFmt={d => new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: '2-digit' })} />
   );
 }
 

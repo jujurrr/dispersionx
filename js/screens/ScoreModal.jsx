@@ -1,8 +1,8 @@
 /* ─── Score Modal: full auto-score detail ─────────────────────── */
-function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAddedToList, addToast, mode, onScoreLoaded }) {
+function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAddedToList, addToast, mode }) {
   const _fx = window.useCurrency ? window.useCurrency() : null;   // re-render au changement de devise
   const dxSym = () => window.DXMoney ? window.DXMoney.symbol() : '$';
-  const { ScoreBadge, WarningPanel, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
+  const { WarningPanel, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
   const [data, setData] = React.useState(null);
   const [loading, setLoading] = React.useState(true);
   const [selectedList, setSelectedList] = React.useState('');
@@ -21,25 +21,41 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
   const [createdLists, setCreatedLists] = React.useState([]);
 
   React.useEffect(() => {
-    setLoading(true);
-    // Ancre le score sur la ρ implicite RÉELLE de l'indice, déjà calculée par le store pour le
-    // scoring de ses composants. Sans elle, le serveur applique le fail-safe 0,65 et ce détail
-    // afficherait un score différent de celui de la même action dans la liste (~24 points).
-    // null (indice pas encore chargé) → fail-safe serveur, comportement d'avant, non-cassant.
-    const rhoImpl = (window.DXStore && window.DXStore.getRhoImpl) ? window.DXStore.getRhoImpl(indexSymbol, duration) : null;
-    DXApi.autoScore(indexSymbol, stockTicker, duration, false, rhoImpl).then(d => {
+    let dead = false;
+    setLoading(true); setData(null);
+    (async () => {
+      const S = window.DXStore;
+      // Ancre CANONIQUE de l'indice d'abord : sans elle le serveur applique le fail-safe 0,65 et la
+      // fiche donnerait un autre score que la table pour la même action (~24 points).
+      if (S) await S.resolveRhoImpl(indexSymbol, duration).catch(() => null);
+      const d = await DXApi.autoScore(indexSymbol, stockTicker, duration);
+      if (dead) return;
       setData(d);
       setLoading(false);
-      // L'indice et l'horizon accompagnent le score : sans eux, l'appelant ne peut
-      // pas le ranger sous une clé qui le distingue d'un autre indice/échéance.
-      onScoreLoaded && onScoreLoaded(stockTicker, d?.scoring?.score, indexSymbol, duration);
+      // En ALT le score est un rang dans l'indice : il faut que l'indice soit noté à cet horizon
+      // (déjà fait ou en cours le plus souvent ; sans effet sinon).
+      if (S && S.getViewModel() === 'ALT') S.scoreIndex(indexSymbol, duration);
       // On N'ÉCRASE PLUS l'IV avec une 2e source (options ATM). L'IV affichée,
       // « IV − HV » et le score doivent provenir du MÊME calcul (auto-score),
       // sinon l'écran montre une IV qui ne colle pas à « IV − HV » — bug
       // constaté sur ZS (IV 128 / HV 58 mais « IV − HV » incohérent) et écart
       // local↔Vercel. Les grecs « straddle » viennent aussi d'auto-score.
-    }).catch(() => setLoading(false));
+    })().catch(() => { if (!dead) setLoading(false); });
+    return () => { dead = true; };
   }, [indexSymbol, stockTicker, duration]);
+
+  // Le rang ALT s'affine pendant que l'indice est noté : la fiche ouverte suit.
+  const [, setTick] = React.useState(0);
+  React.useEffect(() => {
+    const onUpd = (e) => { if (!e.detail || !e.detail.symbol || e.detail.symbol === indexSymbol) setTick(t => t + 1); };
+    window.addEventListener('dx-index-update', onUpd);
+    window.addEventListener('dx-score-view-changed', onUpd);
+    return () => { window.removeEventListener('dx-index-update', onUpd); window.removeEventListener('dx-score-view-changed', onUpd); };
+  }, [indexSymbol]);
+
+  // Score tel qu'il est AFFICHÉ : même source que les tableaux. C'est aussi lui qu'on enregistre.
+  const shown = data && window.DXStore ? window.DXStore.scoreOf(indexSymbol, stockTicker, duration, data) : null;
+  const toSave = () => data ? { ...data.scoring, ...(shown ? { score: shown.score, signal: shown.signal, signal_color: shown.color, score_model: shown.model } : null) } : null;
 
   // Les listes créées ICI apparaissent tout de suite dans le sélecteur, sans
   // attendre le rechargement asynchrone de `lists` par l'App. Dédoublonnage par
@@ -52,7 +68,7 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
     if (!selectedList) return;
     setAdding(true);
     try {
-      await DXApi.addListItem(selectedList, stockTicker, data?.scoring || null, '');
+      await DXApi.addListItem(selectedList, stockTicker, toSave(), '');
       addToast && addToast(`${stockTicker} ajouté à la liste.`);
       onAddedToList && onAddedToList(selectedList);
       onClose();
@@ -78,7 +94,7 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
       // aussitôt invisible dans ce sélecteur (filtré sur `indexSymbol`).
       const created = await DXApi.createList(name, indexSymbol, newDesc.trim());
       if (!created || !created.id) throw new Error('liste créée sans identifiant');
-      if (addAfterCreate) await DXApi.addListItem(created.id, stockTicker, data?.scoring || null, '');
+      if (addAfterCreate) await DXApi.addListItem(created.id, stockTicker, toSave(), '');
       setCreatedLists(prev => [...prev, created]);
       setSelectedList(created.id);
       setShowCreate(false); setNewName(''); setNewDesc('');
@@ -101,8 +117,6 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
     width: '100%', background: 'var(--bg-input)', border: '1px solid var(--border)', borderRadius: 'var(--radius)',
     color: 'var(--text)', font: 'var(--type-body-sm)', padding: '9px 12px', outline: 'none', boxSizing: 'border-box',
   };
-
-  const sigColor = { green: 'var(--pos-bright)', lime: 'var(--lime)', amber: 'var(--warn)', red: 'var(--neg-bright)', muted: 'var(--text-muted)' };
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.72)', backdropFilter: 'blur(4px)', zIndex: 200, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '40px 20px', overflowY: 'auto' }}
@@ -138,23 +152,13 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
         ) : (() => {
           const { stock, index: idx } = data;
           // Modèle de VUE (choix utilisateur dans Préférences : V2 ou ALT), INDÉPENDANT du flag
-          // serveur. Le store fournit les deux scores ; l'affichage s'adapte à la vue choisie.
-          let scoring = data.scoring;
-          const vm = (window.DXStore && window.DXStore.getViewModel) ? window.DXStore.getViewModel() : (scoring.score_model || 'V2');
+          // serveur. Score, badge, couleur et recommandation viennent du même endroit (DXStore.scoreOf).
+          const scoring = data.scoring;
+          const vm = shown ? shown.model : 'V1', score = shown ? shown.score : null, signal = shown ? shown.signal : null;
           const isAlt = vm === 'ALT';
           const isV2 = vm === 'V2';
-          if (isAlt) {
-            // ALT est CROSS-SECTIONNEL : le vrai rang (percentile sur l'indice) vient du STORE, pas
-            // de la réponse par-action. Repli sur le score V2 de la réponse si l'indice n'est pas
-            // encore en contexte dans le store (non-cassant).
-            const ad = (window.DXStore && window.DXStore.getAltDetail) ? window.DXStore.getAltDetail(indexSymbol, stockTicker, duration) : null;
-            if (ad) scoring = { ...scoring, score: ad.score, signal: ad.signal, alt_detail: ad,
-              signal_color: ad.signal === 'FORT' ? 'green' : ad.signal === 'MODÉRÉ' ? 'amber' : 'red' };
-          } else if (scoring.score_v2 != null && scoring.score !== scoring.score_v2) {
-            // Vue V2 alors que le flag serveur est ALT/V1 → afficher le score_v2 (toujours renvoyé).
-            const s2 = scoring.score_v2, sig = s2 >= 62 ? 'FORT' : s2 >= 19 ? 'MODÉRÉ' : 'FAIBLE';
-            scoring = { ...scoring, score: s2, signal: sig, signal_color: sig === 'FORT' ? 'green' : sig === 'MODÉRÉ' ? 'amber' : 'red' };
-          }
+          const ink = score == null ? 'var(--text-dim)' : window.DXScoreModel.toneOf(score, vm).fg;
+          const pendingRank = score == null;   // ALT : l'indice n'est pas encore noté
           const v2 = scoring.v2_parts || {};
           return (
             <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -162,13 +166,6 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
               {stock.earnings_in_strategy && (
                 <WarningPanel tone="warn">
                   Earnings dans {stock.days_to_earnings} jours ({stock.earnings_date}) — risque de vol crush autour de l'annonce.
-                </WarningPanel>
-              )}
-
-              {/* Repli : données non chargées → score estimé, marqué comme tel */}
-              {scoring.is_fallback && (
-                <WarningPanel tone="warn">
-                  Score <strong>estimé</strong> — les données de marché de ce composant n'ont pas pu être chargées (backend momentanément indisponible ou surchargé). Ce chiffre est une approximation, <strong>pas le vrai score</strong> : recharge la page pour relancer le calcul.
                 </WarningPanel>
               )}
 
@@ -182,13 +179,15 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
               )}
 
               {/* Hero score */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 20, padding: '18px 22px', background: 'var(--bg-elevated)', borderRadius: 'var(--radius-lg)', border: `1px solid ${scoring.is_fallback ? 'var(--warn)' : 'var(--border)'}` }}>
-                <div style={{ font: '800 52px/1 var(--font-mono)', color: sigColor[scoring.signal_color] || 'var(--text)' }}>
-                  {scoring.score}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 20, padding: '18px 22px', background: 'var(--bg-elevated)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--border)' }}>
+                <div style={{ font: '800 52px/1 var(--font-mono)', color: ink }}>
+                  {pendingRank ? '…' : score}
                 </div>
                 <div>
-                  <ScoreBadge score={scoring.score} label={scoring.signal} />
-                  <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 8 }}>Score de dispersion / 100</div>
+                  {pendingRank
+                    ? <div style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>Rang en cours : tous les titres de {indexSymbol} doivent être notés.</div>
+                    : <window.ScorePill score={score} model={vm} label />}
+                  <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 8 }}>{isAlt ? `Rang parmi les titres de ${indexSymbol}, sur 100` : 'Score de dispersion / 100'}</div>
                   {scoring.confidence && (
                     <div title={(scoring.confidence.details || []).join(' · ')}
                       style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8, padding: '3px 9px', borderRadius: 999, background: 'var(--bg-card)', border: `1px solid ${scoring.confidence.tier === 'A' ? 'var(--pos)' : scoring.confidence.tier === 'B' ? 'var(--warn)' : 'var(--neg)'}`, cursor: 'help' }}>
@@ -224,7 +223,7 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
                       { op: '−' },
                       { l: 'Coût exéc.', v: scoring.alt_cost != null ? scoring.alt_cost.toFixed(0) + '%' : '—', sub: 'spread straddle ATM', c: 'var(--warn)' },
                       { op: '→' },
-                      { l: 'Rang', v: scoring.score, sub: scoring.signal, c: sigColor[scoring.signal_color] || 'var(--text)', big: true },
+                      { l: 'Rang', v: pendingRank ? '…' : score, sub: signal || 'en cours', c: ink, big: true },
                     ].map((m, i) => m.op
                       ? <div key={i} style={{ font: '300 24px/1 var(--font-mono)', color: 'var(--text-dim)', flex: '0 0 auto' }}>{m.op}</div>
                       : <div key={i} style={{ textAlign: 'center', flex: '1 1 70px', minWidth: 70 }}>
@@ -249,7 +248,7 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
                       { op: '×' },
                       { l: 'Qualité', v: v2.quality ?? '—', sub: `IV-rank ${scoring.subscores?.vol_attractive?.score ?? '—'} · idio ${scoring.subscores?.idio_vol?.score ?? '—'}`, c: 'var(--accent-hover)' },
                       { op: '=' },
-                      { l: 'Score', v: scoring.score, sub: scoring.signal, c: sigColor[scoring.signal_color] || 'var(--text)', big: true },
+                      { l: 'Score', v: score, sub: signal, c: ink, big: true },
                     ].map((m, i) => m.op
                       ? <div key={i} style={{ font: '300 24px/1 var(--font-mono)', color: 'var(--text-dim)', flex: '0 0 auto' }}>{m.op}</div>
                       : <div key={i} style={{ textAlign: 'center', flex: '1 1 70px', minWidth: 70 }}>
@@ -380,7 +379,8 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
                   </div>
                   <div>
                     <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: 4 }}>IV Percentile</div>
-                    <div style={{ font: '700 22px/1 var(--font-mono)', color: 'var(--text)' }}>{stock.iv_rank.iv_percentile}%</div>
+                    <div style={{ font: '700 22px/1 var(--font-mono)', color: stock.iv_rank.iv_percentile != null ? 'var(--text)' : 'var(--text-dim)' }}>{stock.iv_rank.iv_percentile != null ? stock.iv_rank.iv_percentile + '%' : '—'}</div>
+                    <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 2 }}>{stock.iv_rank.iv_percentile != null ? 'des jours avaient une IV plus basse' : 'historique quotidien trop court'}</div>
                   </div>
                   <div>
                     <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: 4 }}>{ivrTrue ? 'Range 52 sem. (IV)' : 'Range 1 an (HV)'}</div>
@@ -394,11 +394,11 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
               {/* Greeks (IBKR) */}
               {stock.greeks && (
                 <div style={{ padding: '12px 16px', background: 'var(--pos-soft)', border: '1px solid var(--pos)', borderRadius: 'var(--radius-lg)' }}>
-                  <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--pos-bright)', marginBottom: 8 }}>{stock.iv_source === 'ibkr' ? 'Grecs straddle · IBKR temps réel' : stock.iv_source === 'marketdata' ? 'Grecs straddle · MarketData différé' : stock.iv_source === 'alpaca' ? 'Grecs straddle · Alpaca différé 15 min' : 'Grecs straddle · estimés'}</div>
+                  <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--pos-bright)', marginBottom: 8 }}>{stock.iv_source === 'ibkr' ? 'Grecs straddle · IBKR temps réel' : stock.iv_source === 'marketdata' ? 'Grecs straddle · MarketData différé' : stock.iv_source === 'alpaca' ? 'Grecs straddle · Alpaca différé 15 min' : 'Grecs straddle · estimés'} · gamma, vega, theta par contrat</div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8 }}>
                     {[
                       { l: 'Delta', v: stock.greeks.delta?.toFixed(3) },
-                      { l: 'Gamma', v: stock.greeks.gamma?.toFixed(4) },
+                      { l: 'Gamma', v: stock.greeks.gamma?.toFixed(2) },
                       { l: 'Vega', v: stock.greeks.vega?.toFixed(1) },
                       { l: 'Theta', v: stock.greeks.theta?.toFixed(1) },
                       { l: 'Strike', v: dxSym() + (window.DXMoney ? Math.round(window.DXMoney.convert(stock.greeks.strike) * 100) / 100 : stock.greeks.strike) },
@@ -416,7 +416,7 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
               {/* Recommendation */}
               <div style={{ padding: '12px 16px', background: 'var(--bg-elevated)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--border)', font: 'var(--type-body-sm)', color: 'var(--text-soft)', lineHeight: 1.6 }}>
                 <strong style={{ color: 'var(--text)', display: 'block', marginBottom: 4 }}>Recommandation</strong>
-                {scoring.recommendation}
+                {(shown && shown.recommendation) || (pendingRank ? `Le rang de ${stockTicker} s'affichera quand les titres de ${indexSymbol} seront notés.` : '—')}
               </div>
 
               {/* Beginner box */}

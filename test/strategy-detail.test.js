@@ -26,7 +26,7 @@ function makeEnv() {
     location: { origin: 'http://localhost' }, localStorage,
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
     CustomEvent: class { constructor(t) { this.type = t; } },
-    DXMock: { strategy: {} }, React,
+    React,
     // Doublures du design system : on teste l'écran, pas le rendu des briques.
     DispersionXDesignSystem_cb86be: {
       // `hint` DOIT être rendu : le vrai MetricCard l'affiche, et c'est là que

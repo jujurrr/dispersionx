@@ -22,7 +22,12 @@ export default defineConfig({
     // sur ce poste (interception TLS d'entreprise), sans risque car ce proxy
     // DEV pointe vers ton propre backend. La prod n'est pas concernée.
     proxy: {
-      '/api': { target: API_TARGET, changeOrigin: true, secure: false },
+      '/api': {
+        target: API_TARGET, changeOrigin: true, secure: false,
+        // api/_lib contient aussi des maths importées par le navigateur (coût, moteur de risque) : ce
+        // sont des fichiers du projet, pas des services. Les envoyer en ligne donnait une page blanche.
+        bypass: (req) => (req.url.startsWith('/api/_lib/') ? req.url : undefined),
+      },
     },
   },
   esbuild: {

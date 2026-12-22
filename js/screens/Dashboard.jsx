@@ -5,7 +5,8 @@
    une animation latérale (‹ ›). */
 const INDEX_LABELS = { SPX: 'S&P 500', NDX: 'Nasdaq 100', DJI: 'Dow Jones', CAC: 'CAC 40', DAX: 'DAX' };
 
-function regimeOf(iv, prime) {
+function regimeOf(iv, prime, na) {
+  if (na) return { tone: 'var(--text-muted)', verdict: 'Non mesurable', msg: "Corrélation implicite non mesurable : les composants de cet indice n'ont pas d'options accessibles." };
   if (iv == null || prime == null) return { tone: 'var(--text-muted)', verdict: 'En cours', msg: 'Données de marché en cours de chargement…' };
   if (iv > 30 || prime < 0) return {
     tone: 'var(--neg)', verdict: 'Prudence',
@@ -27,7 +28,7 @@ function RegimeCarousel({ regimes, mode }) {
   }, [i, n]);
   if (!n) return null;
   const cur = ((i % n) + n) % n;
-  const active = regimeOf(regimes[cur].iv, regimes[cur].prime);
+  const active = regimeOf(regimes[cur].iv, regimes[cur].prime, regimes[cur].na);
   const navBtn = { width: 24, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'var(--bg-elevated)', color: 'var(--text-soft)', cursor: 'pointer', font: '600 15px/1 var(--font-sans)' };
   return (
     <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderLeft: `3px solid ${active.tone}`, borderRadius: 'var(--radius-lg)', padding: '16px 18px', overflow: 'hidden', transition: 'border-color 0.4s' }}>
@@ -49,7 +50,7 @@ function RegimeCarousel({ regimes, mode }) {
         <div style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
           <div style={{ display: 'flex', transform: `translateX(-${cur * 100}%)`, transition: 'transform 0.42s cubic-bezier(0.22,1,0.36,1)' }}>
             {regimes.map(r => {
-              const g = regimeOf(r.iv, r.prime);
+              const g = regimeOf(r.iv, r.prime, r.na);
               return (
                 <div key={r.symbol} style={{ flex: '0 0 100%', minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
@@ -78,7 +79,7 @@ function RegimeCarousel({ regimes, mode }) {
 /* ─── Dashboard: what deserves my attention today? ─────────────── */
 function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
   const _fx = window.useCurrency ? window.useCurrency() : null;   // re-render au changement de devise
-  const { MetricCard, ScoreBadge, RiskBadge, Badge, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
+  const { MetricCard, Badge, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
   const [mktData, setMktData] = React.useState(null);
   const [oppRho, setOppRho] = React.useState({});      // sym -> { impl, real, prime } (ancre d'IV du site)
   const [tick, setTick] = React.useState(0);           // re-render quand le store avance
@@ -90,7 +91,7 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
   React.useEffect(() => { const id = setInterval(() => setNow(new Date()), 30000); return () => clearInterval(id); }, []);
   React.useEffect(() => {
     // IV réelle pour CHAQUE indice (lue sur son ETF, géré côté API). Caché 15 min par le CDN.
-    (window.DXMock?.indices || []).forEach(ix => {
+    (window.DXIndices || []).forEach(ix => {
       fetch(`/api/iv/${ix.symbol}?dte=30`).then(r => r.ok ? r.json() : null).then(d => {
         const iv = d && (d.iv ?? d.iv_atm);
         if (iv != null && isFinite(iv)) setIvByIndex(prev => ({ ...prev, [ix.symbol]: Number(iv) }));
@@ -132,28 +133,27 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
     const onUpd = () => setTick(t => t + 1);
     window.addEventListener('dx-index-update', onUpd);
     window.addEventListener('dx-strategies-changed', onUpd);   // hydratation cloud des stratégies
-    if (window.DXStore) (window.DXMock?.indices || []).forEach(ix =>
+    if (window.DXStore) (window.DXIndices || []).forEach(ix =>
       window.DXStore.loadIndex(ix.symbol).then(() => window.DXStore.scoreIndex(ix.symbol, 30)).catch(() => {}));
     return () => { window.removeEventListener('dx-index-update', onUpd); window.removeEventListener('dx-strategies-changed', onUpd); };
   }, []);
 
   // Prime de corrélation par indice — MÊME ANCRE que le Lab / le score / le finder :
   //  · ρ implicite = ancre d'IV vega-pondérée de l'INDICE (store, résolue par le scoring),
-  //  · ρ réalisée  = Pearson réel (endpoint matrice, top composants) — 1 seule fetch/indice.
-  // Remplace l'ancien proxy VIX + « ρ_réel + 0,08 » (qui fabriquait une prime ~+8 pts et
-  // affichait une ρ ≠ du reste du site). Le repli mock (is_fallback) n'est JAMAIS pris pour
-  // du réel → on laisse « ··· » tant qu'on n'a pas la vraie ancre ET une ρ réalisée mesurée.
+  //  · ρ réalisée  = moyenne des paires des 20 plus gros poids sur 60 séances, le panier du
+  //    baromètre (DXStore.realizedBasket) — 1 seule fetch/indice.
+  // On laisse « ··· » tant qu'on n'a pas la vraie ancre ET une ρ réalisée mesurée.
   React.useEffect(() => {
-    (window.DXMock?.indices || []).forEach(ix => {
+    (window.DXIndices || []).forEach(ix => {
       const sym = ix.symbol;
       if (oppRho[sym] !== undefined) return;
       // ρ réalisée : fetch matrice une seule fois par indice (appel Yahoo, coûteux).
       if (oppReal.current[sym] === undefined && !oppFetching.current[sym]) {
-        const comps = ((window.DXStore?.getIndexData(sym) || {}).components || []).slice(0, 12).map(c => c.ticker).filter(Boolean);
+        const comps = window.DXStore ? window.DXStore.realizedBasket(sym) : [];
         if (comps.length >= 2) {
           oppFetching.current[sym] = true;
-          DXApi.getCorrelation(null, comps, sym)
-            .then(d => { oppReal.current[sym] = (d && !d.is_fallback && d.rho_real != null) ? d.rho_real : null; })
+          DXApi.getCorrelation(comps, sym)
+            .then(d => { oppReal.current[sym] = d && d.rho_real != null ? d.rho_real : null; })
             .catch(() => { oppReal.current[sym] = null; })
             .finally(() => { oppFetching.current[sym] = false; setTick(t => t + 1); });
         }
@@ -170,6 +170,9 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
       }
     });
   }, [tick]);  // eslint-disable-line — oppRho/refs lus via garde, pas en dépendances
+
+  // Indice entièrement noté et toujours sans ancre : elle n'est pas en retard, elle n'existe pas.
+  const noAnchor = (sym) => !!(window.DXStore && window.DXStore.getAltMeans(sym, 30) && !window.DXStore.isScoring(sym, 30) && window.DXStore.getRhoImpl(sym, 30) == null);
 
   const vol   = mktData?.vol;
   const ivAtm = vol?.iv_atm ?? null;
@@ -217,10 +220,10 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
   let altIdxScore = null;
   if (_vm === 'ALT' && window.DXAltScore && window.DXAltScore.altIndexRanks && window.DXStore && window.DXStore.getAltMeans) {
     const means = {};
-    (window.DXMock?.indices || []).forEach(ix => { const mm = window.DXStore.getAltMeans(ix.symbol, 30); if (mm) means[ix.symbol] = mm; });
+    (window.DXIndices || []).forEach(ix => { const mm = window.DXStore.getAltMeans(ix.symbol, 30); if (mm) means[ix.symbol] = mm; });
     altIdxScore = window.DXAltScore.altIndexRanks(means);
   }
-  const opportunities = (window.DXMock?.indices || []).map(ix => {
+  const opportunities = (window.DXIndices || []).map(ix => {
     let avgScore;
     if (altIdxScore) {
       avgScore = altIdxScore[ix.symbol] != null ? altIdxScore[ix.symbol] : null;   // rang-indice ALT (bande 40-90)
@@ -229,9 +232,8 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
       const vals = Object.values(scores).filter(v => v != null);
       avgScore = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
     }
-    const snap = (window.DXStore?.getIndexData(ix.symbol) || {}).snap || (window.DXMock?.getSnapshot ? window.DXMock.getSnapshot(ix.symbol) : null);
-    const risk = avgScore == null ? 'modéré' : avgScore >= 70 ? 'faible' : avgScore >= 55 ? 'modéré' : 'élevé';
-    return { idx: ix.symbol, dte: 30, iv: snap?.iv_est ?? null, score: avgScore, prime: (oppRho[ix.symbol] || {}).prime ?? null, risk };
+    const snap = (window.DXStore?.getIndexData(ix.symbol) || {}).snap || null;
+    return { idx: ix.symbol, dte: 30, iv: snap?.iv_est ?? null, score: avgScore, prime: (oppRho[ix.symbol] || {}).prime ?? null, na: noAnchor(ix.symbol) };
   }).sort((a, b) => (b.score || 0) - (a.score || 0));
 
   // Stratégies réellement construites (Builder / Construction)
@@ -252,12 +254,12 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
   const _nyse = window.DXMarket && (window.DXMarket.EXCHANGES || []).find(e => e.key === 'nyse');
   const marketOpen = _nyse ? window.DXMarket.isExchangeOpen(_nyse, now) : true;
   // Profil de régime par indice (carrousel) : IV + prime par indice
-  const regimeData = (window.DXMock?.indices || []).map(ix => {
-    const snap = (window.DXStore?.getIndexData(ix.symbol) || {}).snap || (window.DXMock?.getSnapshot ? window.DXMock.getSnapshot(ix.symbol) : null);
+  const regimeData = (window.DXIndices || []).map(ix => {
+    const snap = (window.DXStore?.getIndexData(ix.symbol) || {}).snap || null;
     const iv = ivByIndex[ix.symbol] != null ? ivByIndex[ix.symbol]
       : ((ix.symbol === 'SPX' && ivAtm != null) ? ivAtm : (snap?.iv_est ?? null));
     const pr = (oppRho[ix.symbol] || {}).prime ?? null;   // ancre d'IV du site (null tant que non mesurée)
-    return { symbol: ix.symbol, label: INDEX_LABELS[ix.symbol] || ix.symbol, iv, prime: pr };
+    return { symbol: ix.symbol, label: INDEX_LABELS[ix.symbol] || ix.symbol, iv, prime: pr, na: noAnchor(ix.symbol) };
   });
 
   return (
@@ -313,7 +315,7 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
           <table style={{ width: '100%', borderCollapse: 'collapse', font: 'var(--type-body-sm)' }}>
             <thead>
               <tr style={{ background: 'var(--bg-elevated)' }}>
-                {['Indice', 'Maturité', 'Prime ρ', 'Score', 'Risque', ''].map((h, i) => (
+                {['Indice', 'Maturité', 'Prime ρ', 'IV 30 j', 'Score', ''].map((h, i) => (
                   <th key={h + i} style={{ textAlign: i > 0 && i < 5 ? 'right' : 'left', font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)', padding: '10px 16px', borderBottom: '1px solid var(--border)' }}>{h}</th>
                 ))}
               </tr>
@@ -323,11 +325,9 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
                 <tr key={o.idx} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                   <td style={{ padding: '12px 16px', font: 'var(--type-ticker)', color: 'var(--text)' }}>{o.idx}</td>
                   <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }} title="Échéance de référence pour comparer les indices">{o.dte}j réf.</td>
-                  <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data)', color: o.prime == null ? 'var(--text-dim)' : o.prime >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{o.prime == null ? '···' : (o.prime >= 0 ? '+' : '') + o.prime + ' pts'}</td>
-                  <td style={{ padding: '12px 16px', textAlign: 'right' }}>
-                    <div style={{ display: 'inline-block' }}><ScoreBadge score={o.score} max={0} label="" /></div>
-                  </td>
-                  <td style={{ padding: '12px 16px', textAlign: 'right' }}><RiskBadge level={o.risk} size="sm" /></td>
+                  <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data)', color: o.prime == null ? 'var(--text-dim)' : o.prime >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{o.prime == null ? (o.na ? <span title="Corrélation implicite non mesurable : composants sans options accessibles">n.d.</span> : '···') : (o.prime >= 0 ? '+' : '') + o.prime + ' pts'}</td>
+                  <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }}>{o.iv == null ? '···' : o.iv.toFixed(1) + ' %'}</td>
+                  <td style={{ padding: '12px 16px', textAlign: 'right' }}><window.ScorePill score={o.score} label /></td>
                   <td style={{ padding: '12px 16px', textAlign: 'right' }}>
                     <button onClick={() => onNav('index-detail', { symbol: o.idx })}
                       style={{ font: '600 11px/1 var(--font-sans)', padding: '6px 12px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>Analyser</button>

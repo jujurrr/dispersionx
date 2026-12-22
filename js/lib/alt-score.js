@@ -15,27 +15,37 @@
    → { ticker: { score, z, idio, cost } }  score ∈ [0,100] (percentile ; 100 = meilleur candidat). */
 (function (g) {
   'use strict';
-  function altScores(parts) {
+  // z(idio) − z(coût) mesuré sur l'univers de l'indice, SANS prime. null sous 3 noms : pas de coupe
+  // transverse crédible → aucun score ALT.
+  function scale(parts) {
     const names = Object.keys(parts || {}).filter(
       t => parts[t] && Number.isFinite(parts[t].idio) && Number.isFinite(parts[t].cost));
     const n = names.length;
-    if (n < 3) return {};   // sous 3 noms, pas de coupe transverse crédible → aucun score ALT
+    if (n < 3) return null;
     const zstat = f => { const v = names.map(f); const m = v.reduce((a, b) => a + b, 0) / n;
-      const sd = Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (n - 1)); return { m, sd }; };
+      const sd = Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (n - 1)); return x => (sd > 0 ? (x - m) / sd : 0); };
     const zi = zstat(t => parts[t].idio), zc = zstat(t => parts[t].cost);
-    const raw = {};
-    for (const t of names) {
-      const I = zi.sd > 0 ? (parts[t].idio - zi.m) / zi.sd : 0;
-      const C = zc.sd > 0 ? (parts[t].cost - zc.m) / zc.sd : 0;
-      raw[t] = I - C;                                   // z(idio) − z(coût), SANS prime
-    }
+    return { names, raw: p => zi(p.idio) - zc(p.cost) };
+  }
+  function altScores(parts) {
+    const s = scale(parts);
+    if (!s) return {};
+    const raw = Object.fromEntries(s.names.map(t => [t, s.raw(parts[t])])), n = s.names.length;
     // Percentile : rang croissant → 0 (pire) .. 100 (meilleur). Départage stable par ticker.
-    const order = names.slice().sort((a, b) => (raw[a] - raw[b]) || (a < b ? -1 : 1));
+    const order = s.names.slice().sort((a, b) => (raw[a] - raw[b]) || (a < b ? -1 : 1));
     const out = {};
     order.forEach((t, i) => {
       out[t] = { score: Math.round(100 * i / (n - 1)), z: raw[t], idio: parts[t].idio, cost: parts[t].cost };
     });
     return out;
+  }
+  // Rang d'un titre HORS indice (liste personnalisée) face aux titres de l'indice : même échelle,
+  // sans déplacer leur rang. null si l'indice n'est pas noté.
+  function altRankOf(parts, one) {
+    const s = scale(parts);
+    if (!s || !one || !Number.isFinite(one.idio) || !Number.isFinite(one.cost)) return null;
+    const z = s.raw(one), below = s.names.filter(t => s.raw(parts[t]) < z).length;
+    return { score: Math.round(100 * below / s.names.length), z, idio: one.idio, cost: one.cost };
   }
 
   /* ── Score-INDICE ALT (pour comparer des INDICES entre eux, ex. le tableau « Opportunités ») ──
@@ -64,5 +74,5 @@
     return out;
   }
 
-  g.DXAltScore = { altScores, altIndexRanks };
+  g.DXAltScore = { altScores, altRankOf, altIndexRanks };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

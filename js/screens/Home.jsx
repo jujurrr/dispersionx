@@ -74,8 +74,8 @@ function Home({ onNav, lists, mode }) {
                 <div style={{ font: 'var(--type-title)', color: 'var(--text)', marginBottom: 6 }}>{list.name}</div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', font: 'var(--type-caption)', color: 'var(--text-muted)' }}>
                   <span>{list.n_items} actions</span>
-                  <span style={{ color: list.avg_score >= 70 ? 'var(--pos-bright)' : list.avg_score >= 50 ? 'var(--warn)' : 'var(--neg-bright)' }}>
-                    Score {list.avg_score}
+                  <span style={{ color: window.scoreInk(window.DXStore.listScore(list)) }}>
+                    Score {window.DXStore.listScore(list) ?? '···'}
                   </span>
                 </div>
               </div>
@@ -125,7 +125,7 @@ function Home({ onNav, lists, mode }) {
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
                     {[
                       { l: '5 jours', v: snap.perf5d == null ? '—' : (snap.perf5d >= 0 ? '+' : '') + fmt(snap.perf5d, 1) + '%', up: snap.perf5d == null ? undefined : snap.perf5d >= 0 },
-                      { l: 'IV est.', v: fmt(snap.iv_est) + '%' },
+                      { l: snap.iv_source === 'estimated' ? 'IV estimée' : 'IV 30j', v: snap.iv_est == null ? '—' : fmt(snap.iv_est, 1) + '%' },
                       { l: 'YTD', v: snap.ytd == null ? '—' : (snap.ytd >= 0 ? '+' : '') + fmt(snap.ytd) + '%', up: snap.ytd == null ? undefined : snap.ytd >= 0 },
                     ].map(m => (
                       <div key={m.l} style={{ background: 'var(--bg-elevated)', borderRadius: 'var(--radius)', padding: '8px 10px' }}>
@@ -135,7 +135,7 @@ function Home({ onNav, lists, mode }) {
                     ))}
                   </div>
                 ) : (
-                  <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>Chargement des données…</div>
+                  <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>{window.DXStore?.getIndexData(idx.symbol)?.loaded ? 'Cours indisponible' : 'Chargement des données…'}</div>
                 )}
 
                 {/* Tags */}

@@ -45,12 +45,11 @@ function loadConstruction(seen) {
     getList: id => Promise.resolve(id === 'A' ? LIST_A : LIST_B),
     // On enregistre l'indice RÉELLEMENT interrogé : c'est le cœur du défaut n°1.
     getSnapshot: sym => { seen.snapshot.push(sym); return Promise.resolve({ price: 500, iv_est: 20 }); },
-    getBatchVol: (t, sym) => { seen.vol.push(sym); return Promise.resolve({ results: [] }); },
+    getBatchVol: (t, sym) => { seen.vol.push(sym); return Promise.resolve({ results: t.map(ticker => ({ ticker, iv_est: 30, hv30: 27, beta: 1, iv_src: 'alpaca' })) }); },
     impliedCorrelation: (sym) => { seen.impl.push(sym); return Promise.resolve(null); },
-    batchQuotes: () => Promise.resolve([]),
+    batchQuotes: t => Promise.resolve(t.map(ticker => ({ ticker, price: '100.00' }))),
     getMarketCaps: () => Promise.resolve([]),
     getOptionAtm: () => Promise.resolve(null),
-    getSources: () => Promise.resolve([]),
   };
   const win = {
     React, localStorage, location: { origin: 'http://localhost' },
@@ -67,7 +66,6 @@ function loadConstruction(seen) {
       CONTRACT: 100, VEGA_NEUTRAL: 60, VEGA_ALERT: 250,
       straddleGreeks: (p, iv, d) => ({ vega: 10, theta: -1, gammaK: 1, premium: 100, delta1pct: 0.1 }),
     },
-    DXMock: { getComponents: () => [], synthVol: () => ({ iv_est: 30, hv30: 27, beta: 1 }) },
     // Interface réelle de window.DXExpiry (js/data.js) : un stub partiel ferait
     // planter le module au rendu, pas révéler un défaut du code testé.
     // Devise d'affichage en EUROS : les valeurs doivent être converties ET

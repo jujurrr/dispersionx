@@ -1,16 +1,11 @@
 /* ─── Risk Lab ─────────────────────────────────────────────────────────
-   Moteur de risque local, cohérent et déterministe :
-   • Grecs d'un ATM straddle calculés depuis les prix + IV (synthVol),
-     par approximations Black-Scholes ATM (φ(0) ≈ 0.3989).
-   • Stratégie de dispersion : SHORT 1 straddle indice, LONG straddles
-     composants. Dimensionnement vega-neutre par défaut (ou quantités
-     réelles si une stratégie a été construite dans le Builder).
-   • Toutes les courbes ET le simulateur interactif partagent la MÊME
-     fonction de P&L → ordres de grandeur rationnels et cohérents.
+   Affichage et chargement. Tous les calculs (grecs, scénarios, attribution) viennent du moteur
+   partagé api/_lib/risk-engine.js → window.DXRiskEngine : réévaluation Black-Scholes de chaque
+   jambe, à strike fixe, sur les cours et l'IV du jour. Courbes, cartes et simulateur appellent la
+   même fonction de P&L.
    ───────────────────────────────────────────────────────────────────── */
 
-const PHI0 = 0.3989;     // densité normale en 0 — approximation ATM
-const CONTRACT = 100;    // 1 contrat = 100 actions
+const { CONTRACT, SCENARIOS, scenarioParams, buildRiskModel, scenarioPnL, legAttribution, expectedPnL } = window.DXRiskEngine;
 
 function fmtMoney(n) {
   if (n == null || isNaN(n)) return '—';
@@ -22,158 +17,64 @@ function fmtMoney(n) {
   return (n >= 0 ? '+' : '−') + s + ' ' + sym;
 }
 
-/* ── CDF normale (approximation Abramowitz-Stegun) ───────────────── */
-function normCdf(x) {
-  const k = 1 / (1 + 0.2316419 * Math.abs(x));
-  const a = ((((1.330274429 * k - 1.821255978) * k + 1.781477937) * k - 0.356563782) * k + 0.319381530) * k;
-  const w = 1 - (1 / Math.sqrt(2 * Math.PI)) * Math.exp(-x * x / 2) * a;
-  return x >= 0 ? w : 1 - w;
-}
+/* ── Chargement du modèle d'une liste ou d'une stratégie, au cours du jour ──
+   Partagé avec la checklist. Retour : { model } ou { error: 'empty' | 'market' }. Rien n'est
+   remplacé par une valeur par défaut : sans cours ni IV d'indice, il n'y a pas de modèle. */
+async function loadModel({ listId, strategy, indexSym }) {
+  // Les grecs se calculent sur le DTE RESTANT, pas sur la durée initiale. Priorité à la vraie date
+  // d'échéance (expiry) ; repli : builtAt + durée.
+  const dteTotal = strategy?.duration || 30;
+  let daysSince = 0, duration = dteTotal;
+  const dteLeft = strategy?.expiry && window.DXExpiry ? window.DXExpiry.dteTo(strategy.expiry) : null;
+  if (dteLeft != null) {
+    duration = Math.max(1, dteLeft);
+    daysSince = Math.max(0, dteTotal - dteLeft);
+  } else if (strategy?.builtAt) {
+    const d = Math.floor((Date.now() - new Date(strategy.builtAt).getTime()) / 86400000);
+    if (isFinite(d) && d > 0) daysSince = d;
+    duration = Math.max(1, dteTotal - daysSince);
+  }
 
-/* ── Grecs d'un straddle ATM (par contrat) ───────────────────────── */
-function straddleGreeks(S, ivPct, days) {
-  const sigma = Math.max(0.02, (ivPct || 0) / 100);
-  const T = Math.max(1, days || 30) / 365;
-  const sqrtT = Math.sqrt(T);
-  const d1 = (sigma * sqrtT) / 2;          // ATM, taux nul → d1 = σ√T/2
-  return {
-    // Vega : $ gagné par +1 point d'IV (les deux jambes)
-    vega: 2 * S * PHI0 * sqrtT * 0.01 * CONTRACT,
-    // Theta : $/jour (négatif = perte de valeur temps d'un long straddle)
-    theta: -(S * PHI0 * sigma) / sqrtT / 365 * CONTRACT,
-    // Coefficient de convexité : P&L gamma = gammaK · (ΔS/S)²
-    gammaK: PHI0 * S / (sigma * sqrtT) * CONTRACT,
-    // Prime du straddle ($/contrat)
-    premium: 0.8 * S * sigma * sqrtT * CONTRACT,
-    // Delta du straddle (long) = N(d1)_call + (N(d1)−1)_put = 2N(d1)−1 (≈0 ATM)
-    deltaSh: 2 * normCdf(d1) - 1,                       // delta en « actions » par contrat (×1)
-    // P&L $ pour un mouvement de +1% du sous-jacent (par contrat)
-    delta1pct: (2 * normCdf(d1) - 1) * S * 0.01 * CONTRACT,
-  };
-}
+  let tickers = (strategy?.components || []).map(c => c.ticker);
+  if (!tickers.length) {
+    const list = await DXApi.getList(listId).catch(() => null);
+    tickers = (list?.items || []).map(i => i.ticker).filter(Boolean);
+  }
+  if (!tickers.length) return { error: 'empty' };
 
-/* ── Construction du modèle de portefeuille ──────────────────────── */
-function buildRiskModel({ tickers, weightMap, priceMap, volMap, indexSym, indexPrice, indexIV, duration, strategy }) {
-  const idxG = straddleGreeks(indexPrice, indexIV, duration);
-  const nIndex = strategy?.nIndex || 1;
+  // Ancre de l'indice à l'échéance standard la plus proche — celle du score et du Dashboard. Si elle
+  // manque à cet horizon, celle à 30 j reste une bien meilleure référence que rien.
+  const S = window.DXStore, D = [14, 30, 45, 60, 90].reduce((b, x) => (Math.abs(x - duration) < Math.abs(b - duration) ? x : b));
+  const anchorOf = (d) => S.resolveRhoImpl(indexSym, d).then(() => S.getAnchor(indexSym, d)).catch(() => null);
+  const [sn, quotes, vol, corr, corrIdx, anchor] = await Promise.all([
+    DXApi.getSnapshot(indexSym), DXApi.batchQuotes(tickers), DXApi.getBatchVol(tickers, indexSym),
+    DXApi.getCorrelation(tickers, indexSym),
+    S ? S.loadIndex(indexSym).then(() => DXApi.getCorrelation(S.realizedBasket(indexSym), indexSym)).catch(() => null) : null,
+    S ? anchorOf(D).then(a => a || (D === 30 ? null : anchorOf(30))) : null,
+  ]);
 
-  const rawW = tickers.map(t => (weightMap[t] != null ? weightMap[t] : 1));
-  const sumW = rawW.reduce((a, b) => a + b, 0) || 1;
-  const wNorm = rawW.map(w => w / sumW);
-
-  // Cible vega-neutre : vega total des composants ≈ vega de la jambe indice
-  const targetVega = idxG.vega * nIndex;
-
-  const perTicker = tickers.map((t, i) => {
-    const S = priceMap[t] || 100;
-    const v = volMap[t] || {};
-    const iv = v.iv_est != null ? v.iv_est : 30;
-    const hv = v.hv30 != null ? v.hv30 : 27;
-    const beta = v.beta != null ? v.beta : 1.0;
-    const g = straddleGreeks(S, iv, duration);
-    const strat = strategy?.components?.find(c => c.ticker === t);
-    const nContracts = strat?.nContracts || Math.max(1, Math.round(targetVega * wNorm[i] / g.vega));
-    return {
-      ticker: t, price: S, iv, hv, beta,
-      sector: v.sector || 'Autre', weight: wNorm[i] * 100,
-      greeks: { vega: g.vega, theta: g.theta, gammaK: g.gammaK, premium: g.premium, delta1pct: g.delta1pct },
-      nContracts,
-    };
+  // Prix négociable de l'indice = ETF (QQQ, SPY…) : ce que cote le broker, comme en Construction.
+  const tr = sn && window.DXProxy ? window.DXProxy.tradableIndex(sn, indexSym) : null;
+  const comps = new Map(((S && S.getIndexData(indexSym)?.components) || []).map(c => [c.ticker, c]));
+  const priceMap = {}, volMap = {}, weightMap = {};
+  (quotes || []).forEach(q => { priceMap[q.ticker] = parseFloat(q.price) || null; });
+  (vol?.results || []).forEach(v => { if (!v.error) volMap[v.ticker] = v; });
+  tickers.forEach(t => {
+    volMap[t] = { ...volMap[t], sector: comps.get(t)?.sector };
+    weightMap[t] = strategy?.components?.find(c => c.ticker === t)?.weight ?? comps.get(t)?.weight ?? null;
   });
-
-  const sum = (f) => perTicker.reduce((s, t) => s + f(t), 0);
-  const compVega  = sum(t => t.greeks.vega * t.nContracts);
-  const idxVega   = -idxG.vega * nIndex;
-  const compTheta = sum(t => t.greeks.theta * t.nContracts);
-  const idxTheta  = -idxG.theta * nIndex;                 // short → theta positif
-  const Kcomp     = sum(t => t.greeks.gammaK * t.nContracts);
-  const Kidx      = idxG.gammaK * nIndex;
-  const compPrem  = sum(t => t.greeks.premium * t.nContracts);
-  const idxPrem   = idxG.premium * nIndex;
-  const avgIV     = perTicker.length ? sum(t => t.iv) / perTicker.length : 0;
-  // Delta directionnel ($ pour +1% du sous-jacent) — résidu des straddles ATM
-  const compDelta = sum(t => t.greeks.delta1pct * t.nContracts);
-  const idxDelta  = -idxG.delta1pct * nIndex;               // short → delta opposé
-
-  return {
-    indexSym, indexPrice, indexIV, duration, nIndex, idxG, perTicker,
-    compVega, idxVega, netVega: compVega + idxVega,
-    compTheta, idxTheta, netTheta: compTheta + idxTheta,
-    compDelta, idxDelta, netDelta: compDelta + idxDelta,
-    deltaHedge: strategy?.deltaHedge || 'none',
-    Kcomp, Kidx, compPrem, idxPrem, netPremium: idxPrem - compPrem,
-    avgIV,
-    // Mouvement de breakeven du short straddle indice (≈ 1 écart-type) :
-    // au-delà, la prime collectée est entièrement consommée.
-    beIdx: Math.max(1, 0.8 * indexIV * Math.sqrt(duration / 365)),
-    // ρ d'équilibre de la dispersion (≈ corrélation implicite).
-    rhoBreakeven: Kidx > 0 ? Math.min(0.85, Math.max(0.45, Kcomp / Kidx)) : 0.55,
-    rhoBase: 0.45,
-    hasStrategy: !!strategy,
-  };
-}
-
-/* ── Facteur de dispersion (résultat des jambes composants à maturité)
-   = mouvements réalisés des composants / prime payée.
-   = 1 à l'équilibre (composants réalisent l'implicite) ; > 1 si ρ basse
-   (forte dispersion → gain) ; → 0 si ρ → 1 (rien ne disperse → on perd
-   toute la prime des straddles longs).                                   */
-function dispFactor(model, rho) {
-  const slope = 1 / (1 - model.rhoBreakeven);
-  return Math.max(0, 1 + (model.rhoBreakeven - rho) * slope);
-}
-
-/* ── P&L d'un scénario (résultat à maturité) ─────────────────────
-   • indice  : payoff du SHORT straddle = prime − valeur intrinsèque.
-               MAX = prime collectée à mouvement nul, décroît avec |move|,
-               négatif au-delà du breakeven.  (+ vega de la jambe indice)
-   • dispersion : payoff des straddles LONGS composants = prime × (facteur
-                  de dispersion − 1).  Gain si ρ < équilibre.  (+ vega comp) */
-function scenarioPnL(model, p) {
-  const move = Math.abs(p.spot || 0);
-  const rho = p.rho != null ? p.rho : model.rhoBase;
-  const vegaIdxPnL  = model.idxVega  * (p.dIVidx  || 0);
-  const vegaCompPnL = model.compVega * (p.dIVcomp || 0);
-  const idxPnL  = model.idxPrem * (1 - move / model.beIdx);          // short straddle indice
-  const dispPnL = model.compPrem * (dispFactor(model, rho) - 1);     // straddles longs composants
-  // Delta directionnel : annulé si une couverture (future indice ou par jambe) est active
-  const hedged   = model.deltaHedge && model.deltaHedge !== 'none';
-  const deltaPnL = hedged ? 0 : (model.netDelta || 0) * (p.spot || 0);
-  return {
-    vegaIdxPnL, vegaCompPnL, vegaPnL: vegaIdxPnL + vegaCompPnL,
-    idxPnL, dispPnL, deltaPnL,
-    total: idxPnL + dispPnL + vegaIdxPnL + vegaCompPnL + deltaPnL,
-  };
-}
-
-/* ── Attribution du P&L par jambe (somme = scenarioPnL.total) ────── */
-function legAttribution(model, p) {
-  const move = Math.abs(p.spot || 0);
-  const spot = p.spot || 0;
-  const rho = p.rho != null ? p.rho : model.rhoBase;
-  const df = dispFactor(model, rho) - 1;
-  const hedge = model.deltaHedge || 'none';
-  // « legs » : chaque jambe est neutralisée par son sous-jacent → pas de terme delta.
-  // « index » : les jambes gardent leur delta, une jambe « couverture » l'annule globalement.
-  const legDeltaOn = hedge !== 'legs';
-  const indexLeg = {
-    label: (model.indexLabel || model.indexSym) + ' (short)', logo: null, sector: 'Indice',
-    value: Math.round(model.idxPrem * (1 - move / model.beIdx) + model.idxVega * (p.dIVidx || 0)
-      + (legDeltaOn ? (model.idxDelta || 0) * spot : 0)),
-  };
-  const comps = model.perTicker.map(t => ({
-    label: t.ticker, logo: t.ticker, sector: t.sector,
-    value: Math.round(
-      t.greeks.premium * t.nContracts * df                // payoff straddle long (dispersion)
-      + t.greeks.vega * t.nContracts * (p.dIVcomp || 0)   // vega long composant
-      + (legDeltaOn ? (t.greeks.delta1pct || 0) * t.nContracts * spot : 0)
-    ),
-  }));
-  const hedgeLeg = hedge === 'index' ? {
-    label: 'Couverture Δ', logo: null, sector: 'Couverture',
-    value: Math.round(-(model.netDelta || 0) * spot),
-  } : null;
-  return { indexLeg, comps, hedgeLeg };
+  const m = buildRiskModel({ tickers, weightMap, priceMap, volMap, indexSym, duration, strategy, anchor,
+    indexPrice: tr?.price ?? strategy?.indexPrice, indexIV: sn?.iv_est ?? strategy?.portfolio?.idxIV,
+    rhoReal: corr ? corr.rho_real : null, rhoIndex: corrIdx ? corrIdx.rho_real : null });
+  if (!m) return { error: 'market' };
+  m.indexEtf = tr?.etf || strategy?.indexEtf || indexSym;
+  m.indexLabel = m.indexEtf !== indexSym ? m.indexEtf + ' (' + indexSym + ')' : indexSym;
+  m.daysSince = daysSince;
+  m.dteTotal = dteTotal;
+  m.indexFromEntry = !sn;
+  // Titres sans options accessibles (Europe) : leur IV est déduite de la volatilité historique.
+  m.ivEstimated = tickers.filter(t => volMap[t].iv_src === 'hv_estimate');
+  return { model: m };
 }
 
 /* ── Dynamic warnings ────────────────────────────────────────────── */
@@ -188,17 +89,25 @@ function buildWarnings(model) {
     w.push({ tone: 'warn', title: 'Vega résiduel', msg: `Vega net ${fmtMoney(model.netVega)}/1% — position sensible aux chocs d'IV. Rééquilibrer le dimensionnement.` });
   if (model.netTheta < -150)
     w.push({ tone: 'warn', title: 'Coût de portage', msg: `Theta net ${fmtMoney(model.netTheta)}/jour — la position perd de la valeur temps si le marché reste calme.` });
-  if (model.rhoBase < model.rhoBreakeven)
-    w.push({ tone: 'pos', title: 'Convexité favorable', msg: `ρ réalisée (${model.rhoBase.toFixed(2)}) < ρ d'équilibre (${model.rhoBreakeven.toFixed(2)}) — la dispersion gagne sur les mouvements.` });
-  else
-    w.push({ tone: 'warn', title: 'Convexité défavorable', msg: `ρ réalisée (${model.rhoBase.toFixed(2)}) ≥ ρ d'équilibre (${model.rhoBreakeven.toFixed(2)}) — un mouvement corrélé pénalise la position.` });
+  // Deux corrélations réalisées, deux questions : celle de l'INDICE décide de ce que rapporte la jambe
+  // vendue ; celle des titres du panier entre eux dit s'ils se dispersent vraiment.
+  if (model.rhoImpl != null && model.rhoIndex != null) {
+    const gain = expectedPnL(model, model.rhoIndex);
+    w.push({ tone: gain > 0 ? 'pos' : 'warn', title: gain > 0 ? 'Corrélation de l\'indice vendue plus cher qu\'elle ne se réalise' : 'Corrélation de l\'indice vendue moins cher qu\'elle ne se réalise',
+      msg: `Le marché price ${model.rhoImpl.toFixed(2)}, ${model.indexSym} réalise ${model.rhoIndex.toFixed(2)} sur 60 séances. Si rien ne change, la jambe indice ${gain > 0 ? 'rapporte' : 'coûte'} environ ${fmtMoney(gain)} à l'échéance, hors coûts.` });
+  }
+  if (model.rhoImpl != null && model.rhoReal != null && model.rhoReal > model.rhoImpl)
+    w.push({ tone: 'warn', title: 'Panier peu dispersé', msg: `Vos titres réalisent ${model.rhoReal.toFixed(2)} entre eux, au-dessus des ${model.rhoImpl.toFixed(2)} que price l'indice : ils bougent ensemble, la position repose sur quelques paris proches.` });
+  // Convexité sur un mouvement COMMUN : immédiat, tous les titres suivant l'indice.
+  const shock = Math.min(...[-5, 5].map(spot => scenarioPnL(model, { spot, days: 0 }).total));
+  w.push(shock < 0
+    ? { tone: 'warn', title: 'Court gamma sur un mouvement commun', msg: `Si l'indice bouge de 5 % d'un coup et que les titres suivent, la position perd jusqu'à ${fmtMoney(shock)} à volatilité inchangée : les straddles achetés gagnent, mais moins que la jambe indice ne perd.` }
+    : { tone: 'pos', title: 'Convexité favorable', msg: `Un mouvement commun immédiat de 5 % rapporte au moins ${fmtMoney(shock)} : les straddles achetés font plus que compenser la jambe indice.` });
   if (model.avgIV > 0 && model.indexIV > 0 && model.avgIV < model.indexIV * 0.95)
     w.push({ tone: 'warn', title: 'IV composants faible', msg: `IV moy. composants (${model.avgIV.toFixed(1)}%) proche/inférieure à l'IV indice (${model.indexIV.toFixed(1)}%) — prime de dispersion réduite.` });
   const hiBeta = model.perTicker.filter(t => t.beta > 1.5).map(t => t.ticker);
   if (hiBeta.length >= 2)
     w.push({ tone: 'warn', title: 'Beta élevé', msg: `${hiBeta.slice(0, 4).join(', ')} > 1.5 β — risque directionnel amplifié en sell-off.` });
-  if (w.length === 0)
-    w.push({ tone: 'pos', title: 'Profil de risque sain', msg: 'Aucun déséquilibre majeur détecté.' });
   return w;
 }
 
@@ -320,7 +229,7 @@ function Slider({ label, value, min, max, step, onChange, fmt, accent }) {
 
 /* ── Simulateur de scénarios interactif ──────────────────────────── */
 function ScenarioSimulator({ model, storageKey }) {
-  const base = { spot: 0, dIVidx: 0, dIVcomp: 0, rho: +model.rhoBase.toFixed(2) };
+  const base = { spot: 0, dIVidx: 0, dIVcomp: 0, rho: +model.rhoBase.toFixed(2), days: Math.min(5, model.duration) };
   const [p, setP] = React.useState(base);
   const [name, setName] = React.useState('');
   const [saved, setSaved] = React.useState(() => {
@@ -338,18 +247,20 @@ function ScenarioSimulator({ model, storageKey }) {
 
   function save() {
     const label = name.trim() || `Scénario ${saved.length + 1}`;
-    persist([...saved, { id: Date.now(), name: label, params: { ...p }, total: Math.round(r.total) }]);
+    persist([...saved, { id: Date.now(), name: label, params: { ...p } }]);
     setName('');
   }
 
-  // Décomposition (somme exacte = r.total) : la jambe short straddle indice
-  // (idxPnL) est maximale quand l'indice ne bouge pas — c'est le cœur du gain.
+  // P&L d'un scénario enregistré : recalculé sur la position du jour, jamais relu tel quel.
+  const paramsOf = (s) => ({ ...base, ...s.params, days: Math.min(model.duration, s.params.days ?? base.days) });
+
+  // Décomposition (somme exacte = r.total).
   const decomp = [
     { label: (model.indexLabel || model.indexSym) + ' short', value: r.idxPnL },
-    { label: 'Dispersion', value: r.dispPnL },
+    { label: 'Composants', value: r.dispPnL },
     { label: 'Vega idx', value: r.vegaIdxPnL },
     { label: 'Vega comp', value: r.vegaCompPnL },
-    { label: model.deltaHedge && model.deltaHedge !== 'none' ? 'Δ (couvert)' : 'Δ direction', value: r.deltaPnL },
+    ...(model.deltaHedge && model.deltaHedge !== 'none' ? [{ label: 'Couverture Δ', value: r.deltaPnL }] : []),
   ];
 
   return (
@@ -368,14 +279,15 @@ function ScenarioSimulator({ model, storageKey }) {
           <Slider label="Mouvement indice" value={p.spot} min={-10} max={10} step={0.5} onChange={v => set('spot', v)} fmt={v => (v > 0 ? '+' : '') + v + ' %'} accent="var(--accent-hover)" />
           <Slider label="Choc IV indice" value={p.dIVidx} min={-30} max={40} step={1} onChange={v => set('dIVidx', v)} fmt={v => (v > 0 ? '+' : '') + v + ' pts'} accent="var(--neg-bright)" />
           <Slider label="Choc IV composants" value={p.dIVcomp} min={-30} max={40} step={1} onChange={v => set('dIVcomp', v)} fmt={v => (v > 0 ? '+' : '') + v + ' pts'} accent="var(--pos-bright)" />
-          <Slider label="Corrélation réalisée" value={p.rho} min={0.15} max={0.95} step={0.01} onChange={v => set('rho', v)} fmt={v => v.toFixed(2)} accent="var(--info)" />
+          <Slider label="Jours écoulés" value={p.days} min={0} max={model.duration} step={1} onChange={v => set('days', v)} fmt={v => v + ' j sur ' + model.duration} accent="var(--warn)" />
+          <Slider label="Corrélation réalisée" value={p.rho} min={0} max={0.95} step={0.01} onChange={v => set('rho', v)} fmt={v => v.toFixed(2)} accent="var(--info)" />
         </div>
 
         {/* Résultat + courbe */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
             <div style={{ font: '800 30px/1 var(--font-mono)', color: r.total >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{fmtMoney(r.total)}</div>
-            <span style={{ font: 'var(--type-caption)', color: 'var(--text-muted)' }}>P&L estimé du scénario</span>
+            <span style={{ font: 'var(--type-caption)', color: 'var(--text-muted)' }}>P&L estimé par rapport à aujourd'hui{p.days > 0 ? `, dans ${p.days} j` : ', choc immédiat'}</span>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             {decomp.map(d => (
@@ -387,7 +299,7 @@ function ScenarioSimulator({ model, storageKey }) {
           </div>
           <PnLLine points={curve} markIdx={markIdx >= 0 ? markIdx : null} />
           <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', textAlign: 'center', marginTop: -4 }}>
-            P&L vs mouvement de l'indice : la jambe short straddle encaisse sa prime maximale quand l'indice reste calme (pic à 0 %) et la rend si l'indice bouge — la dispersion (ρ basse) et la vol composants ajoutent au gain
+            P&L selon le mouvement de l'indice, les autres leviers restant à leur réglage. La corrélation agit avec le temps : à 0 jour écoulé, elle ne change rien.
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <input value={name} onChange={e => setName(e.target.value)} placeholder="Nom du scénario…"
@@ -402,17 +314,17 @@ function ScenarioSimulator({ model, storageKey }) {
         <div style={{ marginTop: 16, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
           <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)', marginBottom: 10 }}>Scénarios enregistrés ({saved.length})</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {saved.map(s => (
+            {saved.map(s => { const total = scenarioPnL(model, paramsOf(s)).total; return (
               <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}>
                 <span style={{ font: '600 12px/1 var(--font-sans)', color: 'var(--text)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</span>
                 <span style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
-                  {(s.params.spot > 0 ? '+' : '') + s.params.spot}% · IVi {s.params.dIVidx >= 0 ? '+' : ''}{s.params.dIVidx} · IVc {s.params.dIVcomp >= 0 ? '+' : ''}{s.params.dIVcomp} · ρ{s.params.rho}
+                  {(s.params.spot > 0 ? '+' : '') + s.params.spot}% · IVi {s.params.dIVidx >= 0 ? '+' : ''}{s.params.dIVidx} · IVc {s.params.dIVcomp >= 0 ? '+' : ''}{s.params.dIVcomp} · ρ{s.params.rho} · {paramsOf(s).days} j
                 </span>
-                <span style={{ font: '700 12px/1 var(--font-mono)', color: s.total >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)', width: 72, textAlign: 'right' }}>{fmtMoney(s.total)}</span>
-                <button onClick={() => setP({ ...base, ...s.params })} style={{ font: '600 10px/1 var(--font-sans)', padding: '4px 8px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>Charger</button>
+                <span style={{ font: '700 12px/1 var(--font-mono)', color: total >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)', width: 72, textAlign: 'right' }}>{fmtMoney(total)}</span>
+                <button onClick={() => setP(paramsOf(s))} style={{ font: '600 10px/1 var(--font-sans)', padding: '4px 8px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>Charger</button>
                 <button onClick={() => persist(saved.filter(x => x.id !== s.id))} style={{ font: '600 10px/1 var(--font-sans)', padding: '4px 7px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-dim)', cursor: 'pointer' }}>×</button>
               </div>
-            ))}
+            ); })}
           </div>
         </div>
       )}
@@ -455,6 +367,8 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
   const _fx = window.useCurrency ? window.useCurrency() : null;   // re-render au changement de devise
   const { MetricCard, RiskBadge, WarningPanel, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
   const [model,    setModel]    = React.useState(null);
+  const [failed,   setFailed]   = React.useState(null);   // 'empty' (liste vide) | 'market' (cours indisponibles)
+  const [attempt,  setAttempt]  = React.useState(0);
   const [loading,  setLoading]  = React.useState(true);
   const [scenario, setScenario] = React.useState(0);
   const [strategy, setStrategy] = React.useState(() => {
@@ -485,7 +399,6 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
       onModuleCtx({ listId: listIdParam, listName: l.name, listIndex: l.index_symbol || 'SPX', index: l.index_symbol || 'SPX', ticker: null });
     }
   }, [listIdParam, lists, embedded]);   // eslint-disable-line react-hooks/exhaustive-deps
-  const DEMO = ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'META'];
 
   // Charge la stratégie construite dans le Builder (ou la réinitialise si la
   // liste courante n'en a pas) — le Risk Lab s'aligne sur cette stratégie.
@@ -507,11 +420,11 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
     const sig = listId + '|' + (ctx.listIndex || '') + '|' + (strategy ? JSON.stringify(strategy) : 'none');
     const cached = _riskCache[listId];
     if (cached && cached.sig === sig && Date.now() - cached.at < RISK_TTL) {
-      setModel(cached.model); setLoading(false);
+      setModel(cached.model); setFailed(null); setLoading(false);
       return;
     }
     let cancelled = false;
-    setLoading(true);
+    setLoading(true); setFailed(null);
     // Même règle qu'en Construction : quand la liste ouverte n'a PAS encore de
     // stratégie construite, l'indice doit venir d'ELLE — pas du contexte, qui peut
     // décrire la liste précédente et ferait analyser le nouveau panier contre le
@@ -520,77 +433,13 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
     const ctxIsThisList = ctx.listId != null && String(ctx.listId) === String(listId);
     const indexSym = strategy?.index || listMeta?.index_symbol
       || (ctxIsThisList ? ctx.listIndex : null) || 'SPX';
-    // Avancée du temps : les grecs sont calculés sur le DTE RESTANT, pas sur
-    // la durée initiale — une stratégie à 30j n'a plus les mêmes valeurs à J+10.
-    // Priorité à la vraie date d'échéance (expiry) ; repli : builtAt + durée.
-    const dteTotal = strategy?.duration || 30;
-    let daysSince = 0, duration;
-    const dteLeft = strategy?.expiry && window.DXExpiry ? window.DXExpiry.dteTo(strategy.expiry) : null;
-    if (dteLeft != null) {
-      duration = Math.max(1, dteLeft);
-      daysSince = Math.max(0, dteTotal - dteLeft);
-    } else {
-      if (strategy?.builtAt) {
-        const d = Math.floor((Date.now() - new Date(strategy.builtAt).getTime()) / 86400000);
-        if (isFinite(d) && d > 0) daysSince = d;
-      }
-      duration = Math.max(1, dteTotal - daysSince);
-    }
-
-    (async () => {
-      let tickers = strategy?.components?.map(c => c.ticker) || null;
-      const weightMap = {};
-      if (listId) {
-        try {
-          const list = await DXApi.getList(listId);
-          const items = list?.items || [];
-          if (!tickers) tickers = items.map(i => i.ticker).filter(Boolean);
-          items.forEach(i => { if (i.ticker) weightMap[i.ticker] = i.weight ?? null; });
-        } catch {}
-      }
-      if (!tickers || !tickers.length) tickers = DEMO;
-
-      // Prix négociable de l'indice = ETF proxy (QQQ, SPY…) — cohérent avec la
-      // Construction et avec ce que cote le broker.
-      let indexPrice = 600, indexIV = 18, indexEtf = strategy?.indexEtf || indexSym;
-      try {
-        const sn = await DXApi.getSnapshot(indexSym);
-        if (sn) {
-          indexIV = sn.iv_est || indexIV;
-          const tr = window.DXProxy ? window.DXProxy.tradableIndex(sn, indexSym) : null;
-          if (tr && tr.price) { indexPrice = tr.price; indexEtf = tr.etf; }
-          else if (sn.price) indexPrice = sn.price;
-        }
-      } catch {}
-
-      // Prix + volatilités réelles en parallèle — même source que le Volatility
-      // Lab et la Construction (HV Yahoo), repli synthVol : chiffres identiques.
-      const priceMap = {}, volLive = {};
-      const [q, volBatch] = await Promise.all([
-        DXApi.batchQuotes(tickers).catch(() => null),
-        DXApi.getBatchVol(tickers, indexSym).catch(() => null),
-      ]);
-      (q || []).forEach(rr => { if (rr?.ticker) priceMap[rr.ticker] = parseFloat(rr.price) || null; });
-      (volBatch?.results || []).forEach(rr => { if (rr?.ticker && !rr.error) volLive[rr.ticker] = rr; });
-
-      const volMap = {};
-      tickers.forEach(t => {
-        const v = window.DXMock?.synthVol ? window.DXMock.synthVol(t, indexSym) : {};
-        const live = volLive[t];
-        if (live) ['iv_est', 'hv30', 'beta'].forEach(k => { if (live[k] != null) v[k] = live[k]; });
-        volMap[t] = v;
-        if (!priceMap[t]) priceMap[t] = 100;
-      });
-
-      const m = buildRiskModel({ tickers, weightMap, priceMap, volMap, indexSym, indexPrice, indexIV, duration, strategy });
-      m.indexEtf = indexEtf;
-      m.indexLabel = indexEtf !== indexSym ? indexEtf + ' (' + indexSym + ')' : indexSym;
-      m.daysSince = daysSince;
-      m.dteTotal = dteTotal;
-      if (!cancelled) { _riskCache[listId] = { sig, model: m, at: Date.now() }; setModel(m); setLoading(false); }
-    })();
+    loadModel({ listId, strategy, indexSym }).catch(() => ({ error: 'market' })).then(({ model: m, error }) => {
+      if (cancelled) return;
+      if (m) _riskCache[listId] = { sig, model: m, at: Date.now() };
+      setModel(m || null); setFailed(error || null); setLoading(false);
+    });
     return () => { cancelled = true; };
-  }, [listId, strategy, ctx.listIndex]);
+  }, [listId, strategy, ctx.listIndex, attempt]);
 
   if (!hasCtx) {
     return (
@@ -603,6 +452,16 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
     );
   }
 
+  if (!loading && failed) return (
+    <div style={{ padding: 60, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>
+      {failed === 'empty'
+        ? 'Cette liste est vide : ajoutez des actions pour en analyser le risque.'
+        : 'Cours ou volatilité de l\'indice indisponibles pour le moment. Aucun chiffre n\'est affiché plutôt qu\'une estimation.'}
+      <div style={{ marginTop: 14 }}>
+        <button onClick={() => failed === 'empty' ? onNav && onNav('list-detail', { listId }) : setAttempt(a => a + 1)} style={{ font: '600 12px/1 var(--font-sans)', padding: '9px 18px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>{failed === 'empty' ? 'Ouvrir la liste' : 'Réessayer'}</button>
+      </div>
+    </div>
+  );
   if (loading || !model) return (
     window.DXLoader ? (
       <window.DXLoader title="Analyse du risque" steps={[
@@ -660,7 +519,7 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
               Construire la stratégie →
             </button>
             <button onClick={() => setForceEstimate(true)} style={{ font: '500 12px/1 var(--font-sans)', padding: '4px 8px', borderRadius: 'var(--radius)', border: 'none', background: 'transparent', color: 'var(--text-dim)', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 3 }}>
-              Voir une estimation vega-neutre (1 contrat indice) sans construire
+              Voir une estimation vega-neutre sans construire
             </button>
           </div>
         </div>
@@ -692,14 +551,9 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
     const sh = t.price ? ((t.greeks.delta1pct || 0) * t.nContracts) / (t.price * 0.01) : 0;
     if (Math.round(Math.abs(sh)) >= 1) legHedges.push({ sym: t.ticker, shares: sh });
   });
-  const scenarioDefs = [
-    { name: 'Sell-off corrélé',    risk: 'critique', params: { spot: -6, dIVidx: 18, dIVcomp: 8, rho: 0.92 } },
-    { name: 'Dispersion réalisée', risk: 'faible',   params: { spot: 1.5, dIVidx: -3, dIVcomp: 4, rho: 0.25 } },
-    { name: 'Marché calme',        risk: 'modéré',   params: { spot: 0, dIVidx: -3, dIVcomp: -3, rho: 0.74 } },
-  ];
-  const scenarios = scenarioDefs.map(s => {
-    const pnl = scenarioPnL(hModel, s.params).total;
-    return { ...s, pnl: Math.round(pnl), up: pnl >= 0 };
+  const scenarios = SCENARIOS.map(def => {
+    const params = scenarioParams(def, hModel), pnl = scenarioPnL(hModel, params).total;
+    return { ...def, params, pnl: Math.round(pnl), up: pnl >= 0 };
   });
   const selScen = scenarios[scenario] || scenarios[0];
 
@@ -721,17 +575,17 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
   const maxBySec  = Math.max(...pnlBySector.map(r => Math.abs(r.pnl)), 1);
 
   // ── Courbes de sensibilité (chaque facteur isolé) ──
+  const bar = (v, unit = '') => (v >= 0 ? '+' : '') + v + unit;
+  const spots = [-8, -6, -4, -2, 0, 2, 4, 6, 8], shocks = [-10, -5, 0, 5, 10, 20, 30, 40];
   const charts = {
-    // Payoff du SHORT straddle indice : MAX = prime à 0 %, décroît, négatif
-    // au-delà du breakeven (≈ ±{beIdx}%).
-    spotBars:  [-8, -6, -4, -2, 0, 2, 4, 6, 8].map(x => ({ label: (x >= 0 ? '+' : '') + x + '%', value: Math.round(model.idxPrem * (1 - Math.abs(x) / model.beIdx)) })),
-    ivIdxBars: [-30, -20, -10, 0, 10, 20, 30, 40].map(x => ({ label: (x >= 0 ? '+' : '') + x, value: Math.round(model.idxVega * x) })),
-    ivCompBars:[-30, -20, -10, 0, 10, 20, 30, 40].map(x => ({ label: (x >= 0 ? '+' : '') + x, value: Math.round(model.compVega * x) })),
-    // Prime de dispersion (payoff des straddles longs) : ρ basse = gain.
-    rhoBars:   [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9].map(rho => ({ label: 'ρ ' + rho.toFixed(1), value: Math.round(model.compPrem * (dispFactor(model, rho) - 1)) })),
-    // P&L total (toutes jambes, ρ et IV de base) : pic de gain à mouvement nul.
-    netSpot:   [-8, -6, -4, -2, 0, 2, 4, 6, 8].map(x => ({ label: (x >= 0 ? '+' : '') + x + '%', value: Math.round(scenarioPnL(hModel, { spot: x, rho: model.rhoBase }).total) })),
-    compMov:   model.perTicker.map(t => ({ label: t.ticker, logo: t.ticker, value: Math.round(t.greeks.vega * t.nContracts * 10) })).sort((a, b) => b.value - a.value),
+    // Payoff du SHORT straddle indice à l'échéance : maximal si l'indice finit au strike.
+    spotBars:  spots.map(x => ({ label: bar(x, '%'), value: scenarioPnL(hModel, { spot: x, days: dur }).idxPnL })),
+    ivIdxBars: shocks.map(x => ({ label: bar(x), value: scenarioPnL(hModel, { dIVidx: x }).vegaIdxPnL })),
+    ivCompBars: shocks.map(x => ({ label: bar(x), value: scenarioPnL(hModel, { dIVcomp: x }).vegaCompPnL })),
+    // P&L espéré selon la corrélation réalisée : nul à la corrélation implicite. null sans ancre.
+    rhoBars:   hModel.rhoImpl == null ? null : [0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8].map(rho => ({ label: 'ρ ' + rho, value: expectedPnL(hModel, rho) })),
+    netSpot:   spots.map(x => ({ label: bar(x, '%'), value: scenarioPnL(hModel, { spot: x, days: dur }).total })),
+    compMov:   legAttribution(hModel, { dIVcomp: 10 }).comps.sort((a, b) => b.value - a.value),
     selloff:   [
       { label: attrib.indexLeg.label, logo: null, value: attrib.indexLeg.value },
       ...(attrib.hedgeLeg ? [{ label: attrib.hedgeLeg.label, logo: null, value: attrib.hedgeLeg.value }] : []),
@@ -805,6 +659,15 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
         </div>
       )}
 
+      {/* Provenance des données : tout ce qui n'est pas une mesure du jour est dit ici. */}
+      {(model.missing.length > 0 || model.fromEntry.length > 0 || model.indexFromEntry || model.ivEstimated.length > 0) && (
+        <WarningPanel tone="warn" title="Données incomplètes">
+          {model.missing.length > 0 && <div>Exclus du calcul, faute de cours ou de volatilité : <strong>{model.missing.join(', ')}</strong>.</div>}
+          {(model.fromEntry.length > 0 || model.indexFromEntry) && <div>Valorisés sur leurs données d'entrée, le marché du jour étant indisponible : <strong>{[...(model.indexFromEntry ? [model.indexLabel] : []), ...model.fromEntry].join(', ')}</strong>.</div>}
+          {model.ivEstimated.length > 0 && <div>IV déduite de la volatilité historique, sans options accessibles : <strong>{model.ivEstimated.join(', ')}</strong>.</div>}
+        </WarningPanel>
+      )}
+
       {/* ── Base de calcul (taille de la position) ── */}
       <section>
         <div style={{ marginBottom: 12 }}>
@@ -816,15 +679,15 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 12 }}>
           <MetricCard label={'Contrats ' + (model.indexEtf || model.indexSym)} value={String(model.nIndex)} hint={'Short straddle ' + (model.indexLabel || model.indexSym)} accent="var(--neg)" />
           <MetricCard label="Notionnel indice" value={fmtNotional(idxNotional)} hint={Math.round(model.indexPrice) + ' × ' + CONTRACT + ' × ' + model.nIndex} accent="var(--neg)" />
-          <MetricCard label="Prime collectée" value={fmtMoney(model.idxPrem)} hint="Gain max si indice immobile" accent="var(--pos)" />
+          <MetricCard label="Prime indice" value={fmtMoney(model.idxPrem)} hint="Valeur du jour, gagnée si l'indice finit au strike" accent="var(--pos)" />
           <MetricCard label="Lots composants" value={String(totalCompLots)} hint={model.perTicker.length + ' actions long'} accent="var(--pos)" />
-          <MetricCard label="Prime payée comp." value={fmtMoney(-model.compPrem)} hint={'Notionnel ' + fmtNotional(compNotional)} accent="var(--info)" />
+          <MetricCard label="Prime composants" value={fmtMoney(-model.compPrem)} hint={'Valeur du jour · notionnel ' + fmtNotional(compNotional)} accent="var(--info)" />
         </div>
       </section>
 
       {mode === 'Débutant' && (
         <BeginnerExplanationBox>
-          Les grecs mesurent la sensibilité de la position. <strong>Vega</strong> = sensibilité à la volatilité, <strong>Theta</strong> = gain/perte du temps qui passe, <strong>Gamma</strong> = convexité sur les mouvements. La dispersion gagne quand les composants bougent plus que l'indice (corrélation réalisée faible) ; elle perd dans un sell-off corrélé.
+          Les grecs mesurent la sensibilité de la position. <strong>Vega</strong> = sensibilité à la volatilité, <strong>Theta</strong> = gain/perte du temps qui passe, <strong>Gamma</strong> = convexité sur les mouvements. La dispersion gagne quand les composants bougent chacun de leur côté (corrélation réalisée faible). Dans un sell-off corrélé, les straddles achetés gagnent eux aussi, mais la jambe indice perd en général davantage.
         </BeginnerExplanationBox>
       )}
 
@@ -906,7 +769,7 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
 
       {/* ── Simulateur interactif ── */}
       <section>
-        <ScenarioSimulator model={hModel} storageKey={'dx-risk-scen-' + (listId || 'demo')} />
+        <ScenarioSimulator key={listId} model={hModel} storageKey={'dx-risk-scen-' + listId} />
       </section>
 
       {/* ── Exposition par composant ── */}
@@ -922,7 +785,7 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
             ))}
           </div>
           {model.perTicker.map((t, idx) => {
-            const ivPos = t.iv >= t.hv;
+            const ivPos = t.hv == null || t.iv >= t.hv;
             const vega = t.greeks.vega * t.nContracts;
             const theta = t.greeks.theta * t.nContracts;
             const prem = t.greeks.premium * t.nContracts;
@@ -938,13 +801,13 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
                 <span style={{ font: '600 11px/1 var(--font-mono)', color: 'var(--text-soft)' }}>{Math.round(window.DXMoney ? window.DXMoney.convert(t.price) : t.price)} {dxSym()}</span>
                 <div>
                   <div style={{ font: '600 11px/1 var(--font-mono)', color: ivPos ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>
-                    {t.iv.toFixed(1)}% <span style={{ color: 'var(--text-dim)', fontWeight: 400 }}>/ {t.hv.toFixed(1)}%</span>
+                    {t.iv.toFixed(1)}% <span style={{ color: 'var(--text-dim)', fontWeight: 400 }}>/ {t.hv != null ? t.hv.toFixed(1) + '%' : '—'}</span>
                   </div>
-                  <div style={{ font: '9px/1 var(--font-sans)', color: ivPos ? 'var(--pos)' : 'var(--neg)', marginTop: 2 }}>{ivPos ? '+' : ''}{(t.iv - t.hv).toFixed(1)} pts</div>
+                  <div style={{ font: '9px/1 var(--font-sans)', color: ivPos ? 'var(--pos)' : 'var(--neg)', marginTop: 2 }}>{t.hv != null ? (ivPos ? '+' : '') + (t.iv - t.hv).toFixed(1) + ' pts' : ''}</div>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <span style={{ font: '600 11px/1 var(--font-mono)', color: Math.abs(t.beta - 1.1) < 0.3 ? 'var(--pos-bright)' : 'var(--warn)' }}>{t.beta.toFixed(2)}</span>
-                  <GreekBar value={t.beta} max={2.5} pos={t.beta <= 1.4} />
+                  <span style={{ font: '600 11px/1 var(--font-mono)', color: t.beta == null ? 'var(--text-dim)' : Math.abs(t.beta - 1.1) < 0.3 ? 'var(--pos-bright)' : 'var(--warn)' }}>{t.beta != null ? t.beta.toFixed(2) : '—'}</span>
+                  <GreekBar value={t.beta || 0} max={2.5} pos={t.beta <= 1.4} />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <span style={{ font: '600 11px/1 var(--font-mono)', color: 'var(--accent)' }}>{fmtS(vega)} {dxSym()}</span>
@@ -984,7 +847,7 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
                 </div>
                 <div style={{ font: '700 20px/1 var(--font-mono)', color: s.up ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{fmtMoney(s.pnl)}</div>
                 <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 6 }}>
-                  {(s.params.spot > 0 ? '+' : '') + s.params.spot}% · IV idx {s.params.dIVidx >= 0 ? '+' : ''}{s.params.dIVidx} · ρ {s.params.rho}
+                  {(s.params.spot > 0 ? '+' : '') + s.params.spot}% en {s.params.days} j · IV idx {s.params.dIVidx >= 0 ? '+' : ''}{s.params.dIVidx} · IV titres {s.params.dIVcomp >= 0 ? '+' : ''}{s.params.dIVcomp} · ρ {s.params.rho}
                 </div>
               </button>
             );
@@ -999,9 +862,11 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
           <p style={{ font: 'var(--type-body-sm)', color: 'var(--text-muted)', margin: '4px 0 0' }}>P&L estimé sous chaque type de choc, isolé (mêmes formules que le simulateur)</p>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-          <SensChart title="P&L jambe indice (short straddle)" subtitle="Prime collectée maximale à 0 % (indice calme), rendue puis négative au-delà du breakeven" bars={charts.spotBars} diverging />
-          <SensChart title="P&L total par mouvement de l'indice" subtitle="Toutes jambes combinées (ρ et IV de base) — gain maximal quand l'indice reste calme" bars={charts.netSpot} diverging />
-          <SensChart title="Prime de dispersion par corrélation" subtitle={`Carry selon la ρ réalisée · gain si ρ < équilibre (≈ ${model.rhoBreakeven.toFixed(2)})`} bars={charts.rhoBars} diverging />
+          <SensChart title="P&L jambe indice (short straddle)" subtitle={`À l'échéance : prime gardée si l'indice finit au strike, rendue au-delà de ±${model.beIdx.toFixed(1)} %`} bars={charts.spotBars} diverging />
+          <SensChart title="P&L total par mouvement de l'indice" subtitle={`Toutes jambes, à l'échéance, si les titres réalisent leur volatilité implicite à ρ ${model.rhoBase.toFixed(2)}`} bars={charts.netSpot} diverging />
+          {charts.rhoBars
+            ? <SensChart title="P&L espéré selon la corrélation réalisée de l'indice" subtitle={`À l'échéance, si chaque titre réalise sa volatilité implicite · nul à la corrélation implicite (${model.rhoImpl.toFixed(2)})`} bars={charts.rhoBars} diverging />
+            : <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: 16, font: 'var(--type-body-sm)', color: 'var(--text-muted)' }}>P&L espéré par corrélation : indisponible, la corrélation implicite de {model.indexSym} n'est pas mesurable (pas d'options accessibles sur ses composants).</div>}
           <SensChart title="P&L par choc de vol indice" subtitle="Variation de l'IV indice (short straddle → baisse d'IV = gain)" bars={charts.ivIdxBars} diverging />
           <SensChart title="P&L par choc de vol composants" subtitle="Variation de l'IV des composants (jambes long), en points" bars={charts.ivCompBars} diverging />
           <SensChart title="Sensibilité IV par composant" subtitle="Gain si l'IV de ce composant monte de +10 pts" bars={charts.compMov} diverging />
@@ -1043,16 +908,20 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
         </div>
       </section>
 
-      <WarningPanel tone="neg" title="Scénario le plus défavorable">
-        Un <strong style={{ color: 'var(--neg-bright)' }}>sell-off corrélé</strong> — l'indice baisse brutalement, la corrélation réalisée rejoint l'implicite, et les composants se déplacent ensemble — est le principal ennemi d'une dispersion classique. La jambe short indice perd alors que la prime de corrélation s'effondre. Testez-le dans le simulateur (ρ élevée + choc IV indice).
-      </WarningPanel>
+      {(() => {
+        const r = scenarioPnL(hModel, scenarios[0].params), idx = r.idxPnL + r.vegaIdxPnL, comp = r.dispPnL + r.vegaCompPnL;
+        return (
+          <WarningPanel tone={r.total < 0 ? 'neg' : 'warn'} title="Le risque principal : un sell-off corrélé">
+            L'indice perd 6 % en {scenarios[0].params.days} jours, sa volatilité s'envole et les actions tombent ensemble. Vos straddles achetés {comp >= 0 ? 'gagnent' : 'perdent'} <strong>{fmtMoney(comp)}</strong>, la jambe indice vendue {idx >= 0 ? 'gagne' : 'perd'} <strong>{fmtMoney(idx)}</strong>{r.deltaPnL ? <>, la couverture {fmtMoney(r.deltaPnL)}</> : null} : au total <strong style={{ color: r.total >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{fmtMoney(r.total)}</strong>. Un krach plus violent ou une IV d'indice qui monte plus que celle des titres creuse la perte : testez-le dans le simulateur.
+          </WarningPanel>
+        );
+      })()}
 
     </div>
   );
 }
 
 window.RiskLab = RiskLab;
-// Helpers partagés (réutilisés par le module Construction) — une seule source
-// de vérité pour les grecs d'un straddle ATM. Seuils partagés par tous les
-// écrans : |vega net| < VEGA_NEUTRAL → quasi-neutre ✓ · > VEGA_ALERT → alerte.
-window.DXRisk = { straddleGreeks, buildRiskModel, scenarioPnL, legAttribution, dispFactor, CONTRACT, fmtMoney, VEGA_NEUTRAL: 60, VEGA_ALERT: 250 };
+// Moteur + affichage, réutilisés par Construction, l'auto-chercheur et la checklist. Seuils partagés
+// par tous les écrans : |vega net| < VEGA_NEUTRAL → quasi-neutre ✓ · > VEGA_ALERT → alerte.
+window.DXRisk = { ...window.DXRiskEngine, loadModel, fmtMoney, VEGA_NEUTRAL: 60, VEGA_ALERT: 250 };

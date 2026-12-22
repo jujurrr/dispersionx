@@ -59,7 +59,7 @@ function network({ down = false, yahooDown = false, withIv = true, first429 = fa
     calls.push({ host: u.host, path: u.pathname, params: p });
     if (u.host.includes('yahoo')) return yahooDown ? json({}, 404)
       // Comme le vrai Yahoo le soir : dernière séance vide, son cours seulement dans `meta`.
-      : json({ chart: { result: [{ meta: { regularMarketPrice: 123 }, indicators: { quote: [{ close: [...Array.from({ length: 249 }, (_, i) => 90 + i / 25), null] }] } }] } });
+      : json({ chart: { result: [{ meta: { regularMarketPrice: 123 }, timestamp: Array.from({ length: 250 }, (_, i) => 1.76e9 + i * 86400), indicators: { quote: [{ close: [...Array.from({ length: 249 }, (_, i) => 90 + i / 25), null] }] } }] } });
     if (u.host !== 'data.alpaca.markets') throw new Error('hôte inattendu : ' + u.host);
     if (down) return json({}, 403);
     if (first429 && !refused) { refused = true; return json({}, 429); }

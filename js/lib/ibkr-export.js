@@ -121,7 +121,7 @@
       const n = Math.round(cp.nContracts || 0);
       if (n < 1) return;
       const m = symMeta(cp.ticker);
-      const c = contractFor(m.symbol, cp.price, resolved, fallbackE);
+      const c = contractFor(m.symbol, cp.priceLocal || cp.price, resolved, fallbackE);   // strike dans la devise de cotation
       opt('BUY', n, m.symbol, c.K, 'Call', m.currency, c.E);
       opt('BUY', n, m.symbol, c.K, 'Put', m.currency, c.E);
     });

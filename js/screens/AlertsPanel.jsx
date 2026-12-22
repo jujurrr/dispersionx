@@ -1,18 +1,11 @@
 /* ─── Panneau Alertes de corrélation (intégré aux Opportunités, Pro) ───
-   Crée/gère des alertes « préviens-moi quand la corrélation implicite d'un
-   indice dépasse le Xe percentile » — le moment où une dispersion devient
-   attractive. Stockées côté cloud (RLS), évaluées par le cron /api/alerts/run.
-   Notification par e-mail (si Resend configuré) et visible ici dans tous les cas. */
+   Crée/gère des alertes « préviens-moi quand la corrélation implicite d'un indice dépasse le Xe
+   percentile ». Stockées côté cloud (RLS), évaluées par le cron /api/alerts/run, qui n'envoie rien
+   sans prime positive. Notification par e-mail (si Resend configuré) et visible ici dans tous les cas. */
 
-const DX_INDICES = ['SPX', 'NDX', 'DJI', 'CAC', 'DAX'];
-
-async function gatherTickers(index) {
-  try {
-    await window.DXStore.loadIndex(index);
-    const d = window.DXStore.getIndexData(index) || {};
-    return (d.components || []).map(c => c.ticker).filter(Boolean).slice(0, 20);
-  } catch { return []; }
-}
+// Seuls indices dont la corrélation implicite est mesurable (composants à options accessibles).
+const DX_INDICES = ['SPX', 'NDX', 'DJI'];
+const alertable = (i) => (DX_INDICES.includes(i) ? i : 'SPX');
 
 function AlertsPanel({ index, addToast }) {
   const DS = window.DispersionXDesignSystem_cb86be;
@@ -21,11 +14,11 @@ function AlertsPanel({ index, addToast }) {
   const canCloud = !!(C && C.enabled && C.alerts);
 
   const [items, setItems] = React.useState(null);
-  const [idx, setIdx] = React.useState(index || 'SPX');
+  const [idx, setIdx] = React.useState(alertable(index));
   const [threshold, setThreshold] = React.useState(80);
   const [busy, setBusy] = React.useState(false);
 
-  React.useEffect(() => { setIdx(index || 'SPX'); }, [index]);
+  React.useEffect(() => { setIdx(alertable(index)); }, [index]);
   React.useEffect(() => { if (canCloud) refresh(); /* eslint-disable-next-line */ }, [canCloud]);
 
   async function refresh() {
@@ -34,8 +27,7 @@ function AlertsPanel({ index, addToast }) {
   async function create() {
     setBusy(true);
     try {
-      const tickers = await gatherTickers(idx);
-      await C.alerts.create({ index: idx, threshold, tickers });
+      await C.alerts.create({ index: idx, threshold });
       addToast && addToast('Alerte créée.', 'ok');
       await refresh();
     } catch (e) { addToast && addToast('Création impossible : ' + (e && e.message ? e.message : ''), 'error'); }
@@ -62,7 +54,7 @@ function AlertsPanel({ index, addToast }) {
       <div style={box}>
         {header}
         <div style={{ padding: '18px 20px', font: 'var(--type-body-sm)', color: 'var(--text-muted)' }}>
-          Connectez-vous pour créer des alertes et être prévenu quand la corrélation d'un indice devient attractive.
+          Connectez-vous pour créer des alertes et être prévenu quand la corrélation d'un indice devient chère.
         </div>
       </div>
     );
@@ -72,6 +64,7 @@ function AlertsPanel({ index, addToast }) {
 
   function statusOf(a) {
     if (!a.active) return { txt: 'En pause', tone: 'neutral' };
+    if (!DX_INDICES.includes(a.index_symbol)) return { txt: 'Non mesurable sur cet indice', tone: 'neutral' };
     if (a.triggered_at) {
       const d = new Date(a.triggered_at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
       return { txt: `Déclenchée le ${d}${a.last_percentile != null ? ` · ${a.last_percentile}e pct` : ''}`, tone: 'pos' };
@@ -84,7 +77,7 @@ function AlertsPanel({ index, addToast }) {
       {header}
       <div style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ font: 'var(--type-body-sm)', color: 'var(--text-muted)' }}>
-          Recevez une alerte quand la <strong style={{ color: 'var(--text-soft)' }}>corrélation implicite</strong> d'un indice dépasse un percentile — le signal qu'une dispersion devient attractive.
+          Recevez une alerte quand la <strong style={{ color: 'var(--text-soft)' }}>corrélation implicite</strong> d'un indice dépasse un percentile de son historique d'options, avec une prime positive sur la corrélation réalisée.
         </div>
 
         {/* Création */}

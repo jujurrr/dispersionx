@@ -28,7 +28,6 @@ function App() {
   const [mode, setMode] = React.useState(() => localStorage.getItem('dx-mode') || 'Débutant');
   const [lists, setLists] = React.useState([]);
   const [scoreModal, setScoreModal] = React.useState(null);
-  const [scoreCache, setScoreCache] = React.useState({});
   const [duration, setDuration] = React.useState(30);
   const [moduleCtx, setModuleCtx] = React.useState(() => {
     try { return JSON.parse(localStorage.getItem('dx-module-ctx') || '{}') || {}; } catch { return {}; }
@@ -331,7 +330,7 @@ function App() {
       screenEl = <window.Home onNav={onNav} lists={lists} mode={mode} />;
       break;
     case 'index-detail':
-      screenEl = <window.IndexDetail symbol={params.symbol} onNav={onNav} onScore={onScore} duration={duration} onDuration={setDuration} mode={mode} scoreCache={scoreCache} />;
+      screenEl = <window.IndexDetail symbol={params.symbol} onNav={onNav} onScore={onScore} duration={duration} onDuration={setDuration} mode={mode} />;
       break;
     case 'lists':
       screenEl = <window.Lists onNav={onNav} onListsChange={setLists} addToast={addToast} />;
@@ -343,7 +342,7 @@ function App() {
       screenEl = <window.StrategyDetail listId={params.listId} onNav={onNav} lists={lists} addToast={addToast} pro={pro} mode={mode} />;
       break;
     case 'list-detail':
-      screenEl = <window.ListDetail listId={params.listId} onNav={onNav} onScore={onScore} addToast={addToast} mode={mode} scoreCache={scoreCache} duration={duration} />;
+      screenEl = <window.ListDetail listId={params.listId} onNav={onNav} onScore={onScore} addToast={addToast} mode={mode} duration={duration} />;
       break;
     case 'dashboard':
       screenEl = <window.Dashboard onNav={onNav} lists={lists} mode={mode} moduleCtx={moduleCtx} onModuleCtx={onModuleCtx} />;
@@ -503,7 +502,6 @@ function App() {
           /* Clé (indice, titre, horizon) — PAS le seul ticker. Un score est propre à
              un indice et à une échéance : indexé par ticker seul, le score d'AAPL vu
              depuis SPX ressortait dans une liste NDX. */
-          onScoreLoaded={(ticker, score, idx, dur) => score != null && setScoreCache(prev => ({ ...prev, [[idx, ticker, dur].join('|')]: score }))}
         />
       )}
 

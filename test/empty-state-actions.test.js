@@ -9,6 +9,7 @@
 // les effets — seule façon d'observer l'état vide.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { browser, mount as mountScreen, SCORE_LIBS } from './_helpers.js';
 import { readFileSync } from 'node:fs';
 import { transformSync } from '@babel/core';
 import { JSDOM } from 'jsdom';
@@ -95,13 +96,12 @@ test("Lists · l'état vide propose bien de créer une liste", async () => {
 });
 
 test("ListDetail · l'état vide propose bien d'ajouter des actions", async () => {
-  const ListDetail = loadScreen('../js/screens/ListDetail.jsx', 'ListDetail', {
+  const win = browser([...SCORE_LIBS, 'js/screens/ListDetail.jsx'], { api: {
     getList: () => Promise.resolve({ id: 'L1', name: 'Panier vide', index_symbol: 'NDX', items: [] }),
-    getListAnalysis: () => Promise.resolve(null),
-    batchQuotes: () => Promise.resolve({}),
-    getListAudit: () => Promise.resolve([]),
-  });
-  const html = await mount(ListDetail, { listId: 'L1', onNav: () => {}, addToast: () => {}, mode: 'Avancé' });
+    getListAudit: () => Promise.resolve([]), batchQuotes: () => Promise.resolve([]),
+    getIndex: () => Promise.resolve(null), getSnapshot: () => Promise.resolve(null), getComponents: () => Promise.resolve(null),
+  } });
+  const html = (await mountScreen(win.ListDetail, { listId: 'L1', onNav: () => {}, addToast: () => {}, mode: 'Avancé' })).container.innerHTML;
 
   assert.match(html, /Liste vide/, "l'état vide doit être atteint");
   assert.match(html, /Ajouter des actions/, 'le bouton doit être rendu (prop `action`)');

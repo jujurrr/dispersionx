@@ -45,12 +45,20 @@ test('ρ_impl insensible à l\'échelle des poids (10/10 ≡ 0.5/0.5)', () => {
 
 test('vegaWeights : plus de vega → plus de poids, somme = 1', () => {
   const vw = vegaWeights([
-    { ticker: 'A', w: 0.5, sigma: 0.3, vega: 10 },
-    { ticker: 'B', w: 0.5, sigma: 0.3, vega: 30 },
+    { ticker: 'A', w: 0.5, sigma: 0.3, vega: 10, spot: 100 },
+    { ticker: 'B', w: 0.5, sigma: 0.3, vega: 30, spot: 100 },
   ]);
   assert.ok(Math.abs(vw[0].w + vw[1].w - 1) < 1e-12);
   assert.ok(vw[1].w > vw[0].w, 'le nom à plus de vega doit peser davantage');
   assert.ok(Math.abs(vw[1].w - 0.75) < 1e-9);   // 30/(10+30)
+});
+
+test('vegaWeights : un split ne change rien (vega rapporté au cours)', () => {
+  // Le vega coté est par action : à 1 000 $ il vaut dix fois celui du même titre à 100 $. Sans le
+  // rapporter au cours, un split 10 pour 1 déplaçait la corrélation implicite de tout l'indice.
+  const avant = vegaWeights([{ ticker: 'A', w: 0.5, sigma: 0.3, vega: 100, spot: 1000 }, { ticker: 'B', w: 0.5, sigma: 0.2, vega: 10, spot: 100 }]);
+  const apres = vegaWeights([{ ticker: 'A', w: 0.5, sigma: 0.3, vega: 10, spot: 100 }, { ticker: 'B', w: 0.5, sigma: 0.2, vega: 10, spot: 100 }]);
+  assert.ok(Math.abs(avant[0].w - apres[0].w) < 1e-12 && Math.abs(apres[0].w - 0.5) < 1e-12);
 });
 
 test('vegaWeights null si vega manquant', () => {
@@ -59,8 +67,8 @@ test('vegaWeights null si vega manquant', () => {
 
 test('vegaShares : dictionnaire ticker→part normalisée', () => {
   const s = vegaShares([
-    { ticker: 'A', w: 0.5, sigma: 0.3, vega: 10 },
-    { ticker: 'B', w: 0.5, sigma: 0.3, vega: 30 },
+    { ticker: 'A', w: 0.5, sigma: 0.3, vega: 10, spot: 100 },
+    { ticker: 'B', w: 0.5, sigma: 0.3, vega: 30, spot: 100 },
   ]);
   assert.ok(Math.abs(s.A + s.B - 1) < 1e-12);
   assert.ok(Math.abs(s.B - 0.75) < 1e-9);

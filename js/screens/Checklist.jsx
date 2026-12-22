@@ -1,6 +1,20 @@
 /* ─── Trade Checklist: validate before committing a position ──── */
+// Revue d'une stratégie : modèle de risque du jour + contrôles calculés. Partagée avec la Synthèse du
+// Builder → les deux écrans ne peuvent pas se contredire. Mêmes cours et scénarios que le Risk Lab.
+async function tradeReview(listId, strategy, indexSym) {
+  const tickers = (strategy?.components || []).map(c => c.ticker);
+  const dte = strategy?.expiry && window.DXExpiry ? window.DXExpiry.dteTo(strategy.expiry) : null;
+  const [risk, earnings] = !tickers.length ? [] : await Promise.all([
+    window.DXRisk.loadModel({ listId, strategy, indexSym: strategy.index || indexSym || 'SPX' }).catch(() => ({})),
+    DXApi.earningsCalendar(tickers, Math.max(7, dte || 45)).then(e => (e && !e.unavailable ? e : null)).catch(() => null),
+  ]);
+  const model = risk?.model || null;
+  return { model, checks: window.DXTradeChecklist.buildChecklist({ strategy, model, earnings, dte,
+    engine: window.DXRiskEngine, spreads: window.DXCostComp, money: window.DXRisk.fmtMoney }) };
+}
+
 function Checklist({ listId, onNav, addToast, mode, pro }) {
-  const { WarningPanel, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
+  const { BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
   const [data, setData] = React.useState(null);
   const [loading, setLoading] = React.useState(true);
   const [listName, setListName] = React.useState('');
@@ -9,14 +23,19 @@ function Checklist({ listId, onNav, addToast, mode, pro }) {
   const [committing, setCommitting] = React.useState(false);
 
   React.useEffect(() => {
-    Promise.all([
-      DXApi.getList(listId).catch(() => ({ name: `Liste ${listId}` })),
-      DXApi.getChecklist(listId).catch(() => null),
-    ]).then(([list, cl]) => {
-      setListName(list?.name || `Liste ${listId}`);
-      setData(cl);
+    let dead = false;
+    setLoading(true); setData(null);
+    (async () => {
+      const list = await DXApi.getList(listId).catch(() => null);
+      let strategy = null;
+      try { strategy = JSON.parse(localStorage.getItem('dx-strategy-' + listId) || 'null'); } catch {}
+      const review = await tradeReview(listId, strategy, list?.index_symbol);
+      if (dead) return;
+      setListName(list?.name || strategy?.listName || `Liste ${listId}`);
+      setData(review.checks);
       setLoading(false);
-    });
+    })();
+    return () => { dead = true; };
   }, [listId]);
 
   function toggleCheck(key) {
@@ -62,25 +81,23 @@ function Checklist({ listId, onNav, addToast, mode, pro }) {
     )
   );
 
-  // Normalise data shape — real API vs mock
-  const sections = data
-    ? [
-        { title: 'Données', checks: data.data || normaliseSection(data?.sections?.find(s => s.name === 'Données')) },
-        { title: 'Construction', checks: data.construction || normaliseSection(data?.sections?.find(s => s.name === 'Construction')) },
-        { title: 'Risque', checks: data.risk || normaliseSection(data?.sections?.find(s => s.name === 'Risque')) },
-      ]
-    : [];
+  const sections = [
+    { title: 'Données', checks: data.data },
+    { title: 'Construction', checks: data.construction },
+    { title: 'Risque', checks: data.risk },
+  ].filter(s => s.checks.length);
 
-  const validations = data?.validations || [
+  const soon = data.earningsBefore, stress = data.selloff;
+  const validations = [
     { key: 'understand_risk', label: "J'ai compris les risques identifiés dans le Risk Lab." },
-    { key: 'checked_data', label: "Les données d'options (IV, greeks) sont récentes et vérifiées." },
-    { key: 'no_earnings', label: "Aucun earnings majeur ne survient pendant la durée de la stratégie." },
-    { key: 'risk_ok', label: "La perte maximale en scénario de stress est acceptable pour mon portefeuille." },
+    { key: 'checked_data', label: "J'ai vérifié chez mon courtier les prix des options que je vais traiter." },
+    { key: 'no_earnings', label: soon.length ? `J'accepte les résultats publiés avant l'échéance (${soon.slice(0, 4).join(', ')}${soon.length > 4 ? '…' : ''}).` : "J'ai vérifié les événements prévus d'ici l'échéance." },
+    { key: 'risk_ok', label: stress ? `Une perte de cet ordre en krach corrélé (${window.DXRisk.fmtMoney(stress.pnl)}) est acceptable pour mon portefeuille.` : 'La perte maximale en scénario de stress est acceptable pour mon portefeuille.' },
   ];
 
-  const sm = data?.summary || { n_ok: 0, n_warn: 0, n_fail: 0 };
+  const sm = data.summary;
   const allValidated = validations.every(v => checked[v.key]);
-  const hasBlockers = (sm.n_fail || 0) > 0;
+  const hasBlockers = sm.n_fail > 0;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
@@ -90,7 +107,7 @@ function Checklist({ listId, onNav, addToast, mode, pro }) {
             Trade Checklist — {listName}
           </h1>
           <p style={{ font: 'var(--type-body)', color: 'var(--text-muted)', margin: 0 }}>
-            {sm.n_ok || 0} OK · {sm.n_warn || 0} avertissement(s) · {sm.n_fail || 0} bloquant(s). Validez avant de committer.
+            {sm.n_ok} OK · {sm.n_warn} avertissement(s) · {sm.n_fail} bloquant(s) · {sm.n_manual} à vérifier vous-même. Calculé sur votre stratégie et le marché du jour.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -107,7 +124,7 @@ function Checklist({ listId, onNav, addToast, mode, pro }) {
 
       {/* Sections */}
       {sections.map(sec => (
-        <CheckSection key={sec.title} title={sec.title} checks={sec.checks || []} />
+        <CheckSection key={sec.title} title={sec.title} checks={sec.checks} />
       ))}
 
       {/* Validation box */}
@@ -152,7 +169,7 @@ function Checklist({ listId, onNav, addToast, mode, pro }) {
           {(() => {
             // Non-Pro : bouton toujours cliquable → onglet « Suivi » (upsell).
             // Pro : commit classique, requiert toutes les cases cochées.
-            const enabled = !pro ? !committing : (allValidated && !committing);
+            const enabled = !pro ? !committing : (allValidated && !hasBlockers && !committing);
             return (
               <button
                 onClick={handleCommit}
@@ -173,27 +190,27 @@ function Checklist({ listId, onNav, addToast, mode, pro }) {
 
         {hasBlockers && (
           <div style={{ marginTop: 12, font: 'var(--type-body-sm)', color: 'var(--neg-bright)' }}>
-            ⚠ {sm.n_fail} point(s) bloquant(s) détecté(s) — vérifiez les sections ci-dessus.
+            ✗ {sm.n_fail} point(s) bloquant(s) : la mise en suivi reste impossible tant qu'ils ne sont pas réglés.
           </div>
         )}
       </div>
 
       {mode === 'Débutant' && (
         <BeginnerExplanationBox>
-          La checklist vérifie automatiquement que la stratégie est bien construite, que les données sont disponibles et que les risques identifiés sont acceptables. Toutes les cases manuelles doivent être cochées pour confirmer que vous avez pris connaissance des risques.
+          La checklist recalcule chaque point sur votre stratégie et le marché du jour : ✓ mesuré et bon, ⚠ mesuré et à surveiller, ○ donnée absente, à vérifier vous-même. Toutes les cases manuelles doivent être cochées pour confirmer que vous avez pris connaissance des risques.
         </BeginnerExplanationBox>
       )}
     </div>
   );
 }
 
+const CHECK_ICONS = {
+  ok: { icon: '✓', color: 'var(--pos-bright)' },
+  warn: { icon: '⚠', color: 'var(--warn)' },
+  fail: { icon: '✗', color: 'var(--neg-bright)' },
+  manual: { icon: '○', color: 'var(--text-muted)' },
+};
 function CheckSection({ title, checks }) {
-  const statusMap = {
-    ok: { icon: '✓', color: 'var(--pos-bright)' },
-    warn: { icon: '⚠', color: 'var(--warn)' },
-    fail: { icon: '✗', color: 'var(--neg-bright)' },
-    manual: { icon: '○', color: 'var(--text-muted)' },
-  };
 
   return (
     <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', overflow: 'hidden' }}>
@@ -202,13 +219,10 @@ function CheckSection({ title, checks }) {
       </div>
       <div style={{ padding: '8px 0' }}>
         {checks.map((c, i) => {
-          // Handle both real API shape {status,label,detail} and mock shape {text,ok,warn}
-          const status = c.status || (c.ok ? 'ok' : c.warn ? 'warn' : 'manual');
-          const label = c.label || c.text || '';
-          const detail = c.detail || '';
-          const { icon, color } = statusMap[status] || statusMap.manual;
+          const { status, label, detail } = c;
+          const { icon, color } = CHECK_ICONS[status];
           return (
-            <div key={c.id || i} style={{ display: 'flex', gap: 14, padding: '10px 20px', borderBottom: i < checks.length - 1 ? '1px solid var(--border-subtle)' : 'none' }}>
+            <div key={i} style={{ display: 'flex', gap: 14, padding: '10px 20px', borderBottom: i < checks.length - 1 ? '1px solid var(--border-subtle)' : 'none' }}>
               <span style={{ color, fontWeight: 700, flexShrink: 0, width: 16, textAlign: 'center', marginTop: 1 }}>{icon}</span>
               <div>
                 <div style={{ font: 'var(--type-body-sm)', color: 'var(--text)', fontWeight: 500 }}>{label}</div>
@@ -222,13 +236,4 @@ function CheckSection({ title, checks }) {
   );
 }
 
-function normaliseSection(sec) {
-  if (!sec) return [];
-  return (sec.checks || []).map(c => ({
-    status: c.ok ? 'ok' : c.warn ? 'warn' : 'manual',
-    label: c.text,
-    detail: '',
-  }));
-}
-
-window.Checklist = Checklist;
+Object.assign(window, { Checklist, CheckSection, DXTradeReview: tradeReview });

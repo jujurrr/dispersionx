@@ -79,22 +79,22 @@ window.DXReport = {
     b += `<div class="lead">Dispersion ${dxEsc(index)} · ${o.k} actions</div>`;
     b += `<div class="muted">Score d'opportunité ${o.opp}/100 · horizon ${duration} jours</div>`;
     b += '<h2>Signal</h2><div>';
-    b += dxRow('Prime de corrélation', (o.prime >= 0 ? '+' : '') + o.prime.toFixed(1) + ' pts');
+    b += dxRow('Prime de corrélation', o.rhoSaturated ? 'non mesurable' : (o.prime >= 0 ? '+' : '') + o.prime.toFixed(1) + ' pts');
     b += dxRow('Score moyen', Math.round(o.avgScore) + '/100');
     b += dxRow('ρ réalisée du panier', o.rhoReal.toFixed(2));
     b += '</div>';
     if (r.totalContracts != null) {
       b += '<h2>Construction vega-neutre</h2><div class="cards">';
-      b += card('Contrats long', r.totalContracts + ' · 1 indice short');
+      b += card('Contrats long', r.totalContracts + ' · ' + r.nIndex + ' indice short');
       b += card('Vega net', dxMoney(r.netVega) + '/1%', Math.abs(r.netVega) < 60 ? 'pos' : 'warn');
       b += card('Theta', dxMoney(r.netTheta) + '/j');
-      if (r.edgeRisk != null) b += card('Edge / risque', r.edgeRisk.toFixed(2) + '×', r.edgeRisk >= 1 ? 'pos' : 'warn');
+      if (r.edgeRisk != null) b += card('Gain / perte des scénarios', r.edgeRisk.toFixed(2) + '×', r.edgeRisk >= 1 ? 'pos' : 'warn');
       b += '</div>';
     }
     if (r.cost) {
       b += '<h2>Coûts &amp; capital (estimés)</h2><div class="cards">';
       b += card('Débours net', dxMoney(r.cost.netDebit));
-      b += card('Coût d\'exécution', dxMoney(r.cost.execCost), 'warn');
+      b += card('Coût d\'exécution', r.cost.execCost != null ? dxMoney(-r.cost.execCost) : 'non mesuré', 'warn');
       b += card('Capital estimé', dxMoney(r.cost.capitalEst));
       b += '</div>';
     }
@@ -104,7 +104,7 @@ window.DXReport = {
       b += '</div>';
     }
     b += `<h2>Composants (${o.members.length})</h2><div class="chips">${o.members.map(x => `<span>${dxEsc(x)}</span>`).join('')}</div>`;
-    b += `<div class="note">${dxNote} Coûts/capital : estimations (bid/ask ~2,5% de la prime brute, commissions ~0,65 $/jambe, marge short indice ~15% du notionnel).</div>`;
+    b += `<div class="note">${dxNote} Exécution : fourchette bid/ask médiane 2022-2026 de chaque jambe, aller-retour, et commissions ~0,65 $/jambe. Capital : marge du short indice ~15 % du notionnel.</div>`;
     dxOpenReport('Rapport opportunité ' + index, b);
   },
 };

@@ -9,16 +9,17 @@ import { allow, tooMany } from '../_lib/ratelimit.js';
 // ivBundle appelé DIRECTEMENT (en mémoire) : il lit d'abord le cache Supabase
 // partagé (fiable inter-région) et évite le saut HTTP interne vers /api/iv qui
 // échouait dans certaines régions (→ 502 → estimation 128).
-import { fetchClosesSmart, ivBundle } from '../_lib/market-data.js';
-import { proxyEtf } from '../_lib/proxy-scale.js';
+import { fetchSeriesSmart, ivBundle, estimateIv } from '../_lib/market-data.js';
 import { kvCacheGet, kvCacheSet } from '../_lib/iv-cache.js';
 import { recordIv, ivRankFromHistory } from '../_lib/iv-history.js';
 import { IV_RANK_TABLE } from '../_lib/iv-rank-data.js';
 import { recordSignal } from '../_lib/signal-history.js';
-import { pearson } from '../_lib/dispersion-math.js';
+import { alignedReturns, pearson, betaOf } from '../_lib/dispersion-math.js';
+import { bsStraddle } from '../_lib/bs.js';
+import { fetchUsdEur, isEuroTicker } from '../_lib/fx.js';
 import '../../js/lib/corr-cost-data.js';   // → globalThis.DXCostComp : spreads médians mesurés 2022-2026
+import '../../js/lib/score-model.js';      // → globalThis.DXScoreModel : seuils, signal, texte par modèle
 
-const R = 0.043;
 const RHO_IMPL_EST = 0.65;
 // ── Fenêtres SÉPARÉES par horizon (feuille de route #1) ──────────────────────
 // La corrélation réalisée et la HV « idiosyncratique » sont des signaux du
@@ -26,33 +27,14 @@ const RHO_IMPL_EST = 0.65;
 // convention broker → 1 an (géré séparément via windowedHVs sur 252 clôtures).
 // Avant : la corrélation utilisait par accident ~1 an (couplée à l'IV-rank).
 const CORR_WINDOW = 60;   // corrélation réalisée & beta au score : horizon du trade
+const MIN_COMMON  = 42;   // séances communes titre/indice exigées (70 %) : en dessous, pas de score
 const HV_WINDOW   = 60;   // HV « courante » (vol idio, affichage) : même horizon
-
-function normPDF(x) { return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI); }
-function normCDF(x) {
-  const s = x < 0 ? -1 : 1, a = Math.abs(x);
-  const t = 1 / (1 + 0.3275911 * a);
-  const y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-a * a);
-  return 0.5 * (1 + s * y);
-}
-function bsAtm(S, sigma, T) {
-  if (T <= 0 || sigma <= 0 || S <= 0) return null;
-  const sqrtT = Math.sqrt(T);
-  const d1 = (R * sqrtT / sigma) + sigma * sqrtT / 2;
-  const nd1 = normPDF(d1);
-  return {
-    premium: 2 * S * (normCDF(d1) - 0.5) + S * sigma * sqrtT * nd1 * 0.5,
-    gamma:   2 * nd1 / (S * sigma * sqrtT),
-    vega:    2 * S * nd1 * sqrtT,
-    theta: -(S * sigma * nd1) / (2 * sqrtT * 365),
-    delta:   0.02,
-  };
-}
 
 async function fetchBarsData(sym) {
   try {
-    const valid = await fetchClosesSmart(sym, 252);   // ~1 AN de clôtures (fenêtre standard IV-rank)
-    if (!valid || valid.length < 10) return null;
+    const series = await fetchSeriesSmart(sym, 252);   // ~1 AN de clôtures (fenêtre standard IV-rank)
+    if (!series || series.length < 10) return null;
+    const valid = series.map(p => p.c);
     const lastClose = valid[valid.length - 1];
     const rets = [];
     for (let i = 1; i < valid.length; i++) rets.push(Math.log(valid[i] / valid[i - 1]));
@@ -76,21 +58,8 @@ async function fetchBarsData(sym) {
     const hvMin = windowedHVs.length ? Number(Math.min(...windowedHVs).toFixed(1)) : null;
     const hvMax = windowedHVs.length ? Number(Math.max(...windowedHVs).toFixed(1)) : null;
     const hvNow = windowedHVs.length ? Number(windowedHVs[windowedHVs.length - 1].toFixed(1)) : null;  // 20 j le plus récent
-    return { lastClose, hv: hvOf(HV_WINDOW), rets, hvMin, hvMax, hvNow };
+    return { lastClose, hv: hvOf(HV_WINDOW), series, hvMin, hvMax, hvNow };
   } catch { return null; }
-}
-
-// pearson : corrélation réalisée canonique (importée de dispersion-math.js).
-
-function computeBeta(stockRets, idxRets) {
-  const n = Math.min(stockRets.length, idxRets.length);
-  if (n < 5) return null;
-  const sx = stockRets.slice(-n), sy = idxRets.slice(-n);
-  const mx = sx.reduce((a, b) => a + b, 0) / n;
-  const my = sy.reduce((a, b) => a + b, 0) / n;
-  let cov = 0, vy = 0;
-  for (let i = 0; i < n; i++) { cov += (sx[i] - mx) * (sy[i] - my); vy += (sy[i] - my) ** 2; }
-  return vy > 0 ? Number((cov / vy).toFixed(2)) : null;
 }
 
 async function fetchIVFromMD(sym, dte, token) {
@@ -160,35 +129,40 @@ export default async (req) => {
   const rhoImpl    = rhoImplIn > 0 && rhoImplIn < 1 ? rhoImplIn : RHO_IMPL_EST;
   const rhoImplSrc = rhoImplIn > 0 && rhoImplIn < 1 ? 'basket_cboe' : 'default';
 
-  const idxEtf = proxyEtf(indexSym);
   const mdTok  = process.env.MARKETDATA_API_TOKEN;
-  const T = duration / 365;
 
   // Le dernier cours des clôtures sert à choisir les strikes : une requête de moins par
   // titre sur le quota d'options — décisif quand le site score un indice entier.
   const barsP = fetchBarsData(sym);
-  const [stockData, idxData, ivOpt, ivIdx, earnRes] = await Promise.all([
+  const [stockData, idxData, ivOpt, ivIdx, earnRes, fx] = await Promise.all([
     barsP,
-    fetchBarsData(idxEtf),
+    fetchSeriesSmart(indexSym, 252),   // l'indice lui-même, pas son ETF américain (cf. market-data.js)
     barsP.then(b => ivBundle(sym, duration, { spot: b?.lastClose })).catch(() => null),
     ivBundle(indexSym, duration).catch(() => null),
     getNextEarnings(sym, process.env.FINNHUB_API_KEY),
+    isEuroTicker(sym) ? fetchUsdEur() : { usd_eur: 1 },
   ]);
 
   if (!stockData) return Response.json({ error: 'no_price_data', symbol: sym }, { status: 502 });
 
+  // Corrélation réalisée titre-indice sur la fenêtre COURTE (horizon du trade), rendements appariés
+  // par DATE. Sans indice ou avec trop peu de séances communes, il n'y a pas de score : l'ancien
+  // défaut de 0,55 donnait une note plausible à un titre que personne n'avait mesuré.
+  const [stockRets, idxRets] = alignedReturns(stockData.series, idxData, CORR_WINDOW);
+  const rhoRaw = stockRets.length >= MIN_COMMON ? pearson(stockRets, idxRets) : null;
+  if (rhoRaw == null) return Response.json({ error: idxData ? 'short_history' : 'no_index_data', symbol: sym }, { status: 502 });
+  const rho = Number(rhoRaw.toFixed(3));
+  // Beta : série complète (~1 an) — mesure de régime, affichage seulement.
+  const beta = Number(betaOf(stockData.series, idxData).toFixed(2));
+
   // IV : options cotées (réelle, différée 15 min) → MarketData (si token) → HV×1.15
   const ivMD  = ivOpt?.iv == null ? await fetchIVFromMD(sym, duration, mdTok) : null;
-  const price = ivOpt?.spot ?? stockData.lastClose;
-  const hv  = stockData.hv ?? 25;
-  const iv    = ivOpt?.iv ?? ivMD ?? Number((hv * 1.15).toFixed(1));
+  const local = ivOpt?.spot ?? stockData.lastClose;            // cours dans la devise de cotation
+  const price = local / (fx?.usd_eur ?? 1);                    // en dollars, la base du site
+  const hv  = stockData.hv;
+  const iv    = ivOpt?.iv ?? ivMD ?? estimateIv(hv);
   const ivSrc = ivOpt?.iv != null ? ivOpt.source : (ivMD != null ? 'marketdata' : 'estimated_from_hv');
   const ivStale = !!ivOpt?.stale;   // vraie IV, mais d'un jour antérieur (source momentanément injoignable)
-
-  // Corrélation réalisée sur la fenêtre COURTE (horizon du trade), pas sur 1 an.
-  const rho  = idxData?.rets ? Number((pearson(stockData.rets.slice(-CORR_WINDOW), idxData.rets.slice(-CORR_WINDOW)) ?? 0.55).toFixed(3)) : 0.55;
-  // Beta : série complète (~1 an) — mesure de régime, affichage seulement.
-  const beta = idxData?.rets ? (computeBeta(stockData.rets, idxData.rets) ?? 1.0) : 1.0;
 
   // ── IV RANK — deux indicateurs (période de transition) ──────────────────────
   //  • ESTIMÉ (HV) : rang de la vol RÉALISÉE actuelle (20 j) dans sa plage
@@ -197,15 +171,16 @@ export default async (req) => {
   //  • VRAI IV RANK (52 sem.) : dès qu'assez de snapshots d'IV réelle sont
   //    accumulés (Supabase), formule standard broker. Pilote le score quand
   //    l'historique est suffisant, sinon on retombe sur l'estimé.
-  const hvMinR = stockData.hvMin ?? Number((hv * 0.6).toFixed(1));
-  const hvMaxR = stockData.hvMax ?? Number((hv * 2.0).toFixed(1));
-  const hvNow  = stockData.hvNow ?? hv;
+  const { hvMin: hvMinR, hvMax: hvMaxR, hvNow } = stockData;
   const estRank = hvMaxR > hvMinR ? Math.round(Math.max(0, Math.min(100, (hvNow - hvMinR) / (hvMaxR - hvMinR) * 100))) : 50;
 
   // Enregistre le point d'IV du jour (si IV réelle du jour) puis lit le vrai rang 52 s.
   // Non-bloquant : Supabase/table indispo → null → on garde l'estimé.
-  if (ivOpt?.iv != null && !ivStale) recordIv(sym, iv).catch(() => {});
-  const trueRankRes = await ivRankFromHistory(sym, iv).catch(() => null);
+  // Toujours l'IV à 30 JOURS, quelle que soit la durée affichée : un historique qui mélange des IV
+  // à 14, 30 et 60 jours range le titre au hasard (14 points d'écart médian mesuré).
+  const iv30 = ivOpt?.iv30 ?? null;
+  if (iv30 != null && !ivStale) recordIv(sym, iv30).catch(() => {});
+  const trueRankRes = await ivRankFromHistory(sym, iv30).catch(() => null);
   const TRUE_MIN_FOR_SCORE = 60;   // ≥ ~3 mois de snapshots pour piloter le score
   const trueOk = !!(trueRankRes && !trueRankRes.insufficient && trueRankRes.n_days >= TRUE_MIN_FOR_SCORE);
 
@@ -235,7 +210,8 @@ export default async (req) => {
   // Les deux premières méthodes rangent une VRAIE IV dans de VRAIES IV → même traitement en aval
   // (notamment la décontamination earnings, qui n'a de sens que sur un rang d'IV implicite).
   const ivRankIsTrue  = trueOk || snapOk;
-  const ivPct  = Math.round(Math.max(0, Math.min(100, ivRank * 0.95)));
+  // Percentile = part des jours où l'IV était plus basse. Il se compte, il ne se déduit pas du rang.
+  const ivPct  = trueOk ? trueRankRes.percentile : null;
 
   const volPrem = iv - hv;   // information (IV vs HV) — n'entre PLUS dans le score
   // (le score composite est calculé plus bas, une fois evScore connu — modèle pondéré)
@@ -344,23 +320,17 @@ export default async (req) => {
 
   // Modèle actif. V1 par défaut : V2 est validé sur le CLASSEMENT mais change tous les niveaux
   // affichés — bascule par variable d'environnement, réversible à chaud, sans redéploiement de
-  // code. Les deux scores sont TOUJOURS calculés et renvoyés → comparables en production.
+  // code. V1 et V2 sont TOUJOURS calculés et renvoyés → comparables en production.
   const _envModel = String(process.env.DX_SCORE_MODEL || 'V1').toUpperCase();
   const SCORE_MODEL = _envModel === 'V2' ? 'V2' : _envModel === 'ALT' ? 'ALT' : 'V1';
-  // ALT (« vol idio réalisée − coût », sans prime) : le score est CROSS-SECTIONNEL — c'est le RANG
-  // du titre parmi les autres de l'indice. Une action isolée n'a pas de coupe transverse, donc ici
-  // on renvoie un placeholder (V2) + les ingrédients bruts (alt_idio/alt_cost) ; le store écrase par
-  // le vrai percentile ALT une fois tout l'indice scoré (js/lib/alt-score.js).
-  const score = SCORE_MODEL === 'V1' ? scoreV1 : scoreV2;
-
-  // Seuils du signal : propres à chaque modèle. Ceux de V2 sont calibrés sur la distribution
-  // mesurée (13 138 observations NDX+SPX) pour reproduire les proportions de V1 — 4,6 % de FORT
-  // et 33,8 % de MODÉRÉ. Réutiliser 75/55 sur V2 laisserait 0,7 % de FORT : un badge qui ne
-  // s'allume jamais n'informe personne.
-  // Seuils ALT = percentiles (le score ALT est un rang 0-100) : FORT = top 20 %, MODÉRÉ = top 50 %.
-  // ⚠️ Seuil ALT à garder ALIGNÉ avec ALT_TH dans js/store.js (le store recalcule le badge côté client).
-  const TH = SCORE_MODEL === 'V2' ? { fort: 62, mod: 19 } : SCORE_MODEL === 'ALT' ? { fort: 90, mod: 65 } : { fort: 75, mod: 55 };
-  const [signal, signal_color] = score >= TH.fort ? ['FORT', 'green'] : score >= TH.mod ? ['MODÉRÉ', 'amber'] : ['FAIBLE', 'red'];
+  // ALT (« vol idio réalisée − coût ») est un RANG parmi les titres de l'indice : il n'existe pas pour
+  // une action isolée. On renvoie donc `null` et les ingrédients bruts ; DXStore.scoreOf donne le rang
+  // une fois l'indice scoré. Renvoyer ici le score V2 faisait dire à la fiche « Score faible (0/100) »
+  // sous un titre classé premier.
+  const { thresholds, signalOf, colorOf, recommendation } = globalThis.DXScoreModel;
+  const score  = SCORE_MODEL === 'V1' ? scoreV1 : SCORE_MODEL === 'V2' ? scoreV2 : null;
+  const TH     = thresholds(SCORE_MODEL);
+  const signal = signalOf(score, SCORE_MODEL), signal_color = colorOf(signal);
 
   const subscores = {
     dispersion_contrib: { score: corrScore,    reason: `ρ réalisée ${(rho * 100).toFixed(0)}% vs implicite ${(rhoImpl * 100).toFixed(0)}% (${rho < rhoImpl - 0.1 ? 'sous l\'implicite = favorable' : rho > rhoImpl + 0.05 ? 'au-dessus = défavorable' : 'proche de l\'implicite'})` },
@@ -387,16 +357,13 @@ export default async (req) => {
   const costEarnings = Number(((0.6 + (iv / 100) * 1.2) * (earningsInStrategy ? 1.7 : 1)).toFixed(1));
   const compCcosts   = Number((-(costSpread + costEarnings)).toFixed(1));
 
-  const g = bsAtm(price, iv / 100, T);
-  const expiryDate = new Date(Date.now() + duration * 86400000).toISOString().slice(0, 10);
+  // Grecs du straddle affiché : son strike, son échéance et l'IV à ce strike quand ils sont cotés.
+  const quoted = ivOpt?.greeks;
+  const strike = quoted?.strike ?? Number(price.toFixed(2)), gDays = quoted?.dte ?? duration;
+  const g = fx && bsStraddle(price, strike, (quoted?.iv ?? iv) / 100, gDays / 365);
+  const expiryDate = quoted?.expiry ?? new Date(Date.now() + gDays * 86400000).toISOString().slice(0, 10);
 
-  // La reco suit le SIGNAL du modèle actif (FORT/MODÉRÉ/FAIBLE), pas un seuil codé en dur :
-  // en V2 les seuils sont 62/19 (≠ 75/55 de V1), donc keyer sur `score >= 75` afficherait
-  // « modéré » pour un titre badgé FORT. Keyer sur `signal` aligne texte et badge dans les deux modèles.
-  let rec;
-  if (signal === 'FORT')        rec = `Score favorable (${score}/100) : prime de corrélation présente (ρ réal. ${(rho * 100).toFixed(0)}% < ρ impl. ${(rhoImpl * 100).toFixed(0)}%${rhoImplSrc === 'basket_cboe' ? ' réelle' : ''}) et volatilité ${ivRank <= 45 ? "bon marché à l'achat" : 'correcte'} (IV rank ${ivRank}%). Bon candidat pour la jambe longue d'une dispersion.`;
-  else if (signal === 'MODÉRÉ') rec = `Score modéré (${score}/100) : composant utilisable. ρ réalisée ${(rho * 100).toFixed(0)}% ; IV rank ${ivRank}%. Surveiller la liquidité et un éventuel résultat dans la fenêtre.`;
-  else                          rec = `Score faible (${score}/100) : ${rho >= 0.7 ? `corrélation élevée avec l'indice (ρ=${(rho * 100).toFixed(0)}%) limite l'apport à la dispersion` : 'profil peu favorable à la dispersion'}${ivRank >= 65 ? " et IV chère à l'achat (IV rank élevé)" : ''}. Envisager un autre composant.`;
+  const rec = recommendation({ model: SCORE_MODEL, score, rho, rhoImpl, rhoImplReal: rhoImplSrc === 'basket_cboe', ivRank });
 
   // ── #2 Score de CONFIANCE (qualité des données) : agrège les drapeaux déjà
   //    présents. A = tout réel · B = IV réelle mais ≥ 1 proxy · C = IV estimée
@@ -464,11 +431,10 @@ export default async (req) => {
       // spread_pct_real : toujours en % du mid du straddle ATM ; cost_source dit d'où il vient.
       cost_source: atmSpreadPct != null ? 'real_bidask' : histSpreadPct != null ? 'historical' : 'estimated', spread_pct_real: Number(spreadPctUsed.toFixed(2)), cost_spread: costSpread, cost_earnings: costEarnings,
       subscores, composite_score: { score },
-      pipeline: { rho_per_window: { 20: Number((rho + 0.02).toFixed(3)), 60: rho, 120: Number((rho - 0.01).toFixed(3)) }, weights_normalized: { 20: 0.25, 60: 0.50, 120: 0.25 }, blend: rho, regime_factor: 1.0, rho_hat_final: rho },
       recommendation: rec,
     },
     stock: {
-      symbol: sym, weight: 10.0, iv, hv, beta,
+      symbol: sym, iv, hv, beta,
       last_price: Number(price.toFixed(2)), iv_source: ivSrc,
       earnings_in_strategy: earningsInStrategy, days_to_earnings: daysToEarnings, earnings_date: earningsDate,
       iv_rank: {
@@ -483,16 +449,15 @@ export default async (req) => {
             ? `Vrai IV Rank : IV réelle du jour située dans sa plage 52 sem. mesurée (${ivRankMin} %–${ivRankMax} %). Plage figée — l'historique d'IV en cours d'accumulation prendra le relais${ivHistoryDays ? ` (${ivHistoryDays} j accumulés)` : ''}.`
             : `IV Rank ESTIMÉ (vol réalisée sur ~1 an) — pas encore d'historique d'IV suffisant${ivHistoryDays ? ` : ${ivHistoryDays} j accumulés` : ''}`,
       },
-      // Grecs du straddle ATM (Black-Scholes) — désormais nourris par l'IV réelle.
-      // Strike/échéance réellement cotés quand disponibles.
+      // Grecs du straddle pour UN CONTRAT (100 actions) : gamma en actions par $, vega en $ par point
+      // d'IV, theta en $ par jour. Delta par action.
       greeks: g ? {
-        delta: Number(g.delta.toFixed(3)), gamma: Number(g.gamma.toFixed(5)),
-        vega: Number(g.vega.toFixed(1)), theta: Number(g.theta.toFixed(1)),
-        strike: ivOpt?.greeks?.strike ?? Number(price.toFixed(0)),
-        expiry: ivOpt?.greeks?.expiry ?? expiryDate,
+        delta: Number(g.delta.toFixed(3)), gamma: Number((g.gamma * 100).toFixed(3)),
+        vega: Number(g.vega.toFixed(1)), theta: Number((g.thetaYr / 365 * 100).toFixed(1)),
+        strike, expiry: expiryDate,
       } : null,
     },
-    index: { symbol: indexSym, name: { SPX: 'S&P 500', NDX: 'Nasdaq 100', DJI: 'Dow Jones', CAC: 'CAC 40', DAX: 'DAX' }[indexSym] || indexSym, iv: ivIdx?.iv ?? (idxData?.hv ? Number((idxData.hv * 1.1).toFixed(1)) : null), iv_source: ivIdx?.iv != null ? ivIdx.source : 'estimated_from_hv' },
+    index: { symbol: indexSym, name: { SPX: 'S&P 500', NDX: 'Nasdaq 100', DJI: 'Dow Jones', CAC: 'CAC 40', DAX: 'DAX' }[indexSym] || indexSym, iv: ivIdx?.iv ?? null, iv_source: ivIdx?.iv != null ? ivIdx.source : null },
     metadata: { duration_days: duration, source: ivReal ? `${ivSrc}+closes` : 'closes_only' },
   });
 };

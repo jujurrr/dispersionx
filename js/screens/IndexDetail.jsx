@@ -4,13 +4,13 @@
    indice après un changement d'onglet est donc instantané, et les
    scores affichés ici sont EXACTEMENT ceux du ScoreModal (même cache
    mémoïsé DXApi.autoScore). */
-function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode, scoreCache }) {
+function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode }) {
   const _fx = window.useCurrency ? window.useCurrency() : null;   // re-render au changement de devise
   const dxSym = () => window.DXMoney ? window.DXMoney.symbol() : '$';
-  const { Badge, ScoreBadge } = window.DispersionXDesignSystem_cb86be;
   const [search, setSearch] = React.useState('');
   const [sort, setSort] = React.useState({ key: null, dir: 0 }); // dir: 0=none, 1=asc, -1=desc
   const [, setTick] = React.useState(0); // re-render quand le store met l'indice à jour
+  const [failed, setFailed] = React.useState(false);   // composition introuvable (service injoignable)
 
   // ── Données dérivées du store global ──
   const data = (window.DXStore && window.DXStore.getIndexData(symbol)) || null;
@@ -18,31 +18,34 @@ function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode, score
   const snap = data?.snap || null;
   const components = data?.components || [];
   const quotes = data?.quotes || {};
-  const scores = (window.DXStore && window.DXStore.getScores(symbol, duration)) || {};
   const scoringRunning = !!(window.DXStore && window.DXStore.isScoring(symbol, duration));
   const loading = !data || !data.loaded;
 
   // S'abonner aux mises à jour du store pour cet indice (cours, scores)
   React.useEffect(() => {
-    const onUpd = (e) => { if (!e.detail || e.detail.symbol === symbol) setTick(t => t + 1); };
+    const onUpd = (e) => { if (!e.detail || !e.detail.symbol || e.detail.symbol === symbol) setTick(t => t + 1); };
     window.addEventListener('dx-index-update', onUpd);
     // Rafraîchissement des prix (tick global) : re-récupère snapshot + cours.
     const onTick = () => { if (window.DXStore && window.DXStore.refreshQuotes) window.DXStore.refreshQuotes(symbol); };
     window.addEventListener('dx-price-tick', onTick);
-    return () => { window.removeEventListener('dx-index-update', onUpd); window.removeEventListener('dx-price-tick', onTick); };
+    window.addEventListener('dx-score-view-changed', onUpd);
+    return () => { window.removeEventListener('dx-index-update', onUpd); window.removeEventListener('dx-price-tick', onTick); window.removeEventListener('dx-score-view-changed', onUpd); };
   }, [symbol]);
 
   // Garantir le chargement de l'indice + son scoring pour la durée courante.
   // (Déjà préchargé en général → résolution immédiate, sans recalcul.)
+  const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
     if (!window.DXStore) return;
     let cancelled = false;
-    (async () => {
-      await window.DXStore.loadIndex(symbol);
-      if (!cancelled) window.DXStore.scoreIndex(symbol, duration);
-    })();
+    setFailed(false);
+    window.DXStore.loadIndex(symbol).then(d => {
+      if (cancelled) return;
+      if (d && d.loaded) window.DXStore.scoreIndex(symbol, duration);
+      else setFailed(true);
+    });
     return () => { cancelled = true; };
-  }, [symbol, duration]);
+  }, [symbol, duration, attempt]);
 
   // Filter
   const q = search.toLowerCase().trim();
@@ -50,15 +53,9 @@ function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode, score
     !q || c.ticker.toLowerCase().includes(q) || c.name.toLowerCase().includes(q)
   );
 
-  // Score affiché : on privilégie le score CALCULÉ (autoScore mémoïsé,
-  // identique au ScoreModal), puis le cache API, puis le score statique
-  // du composant, puis le cache du modal. → cohérence table ⇆ modal.
-  const effScore = (c) => {
-    if (scores[c.ticker] != null) return scores[c.ticker];
-    const cached = window.DXApi && window.DXApi.getCachedScore(symbol, c.ticker, duration);
-    if (cached != null) return cached;
-    return c.score != null ? c.score : (scoreCache?.[[symbol, c.ticker, duration].join('|')] ?? null);
-  };
+  // Score affiché : exactement celui de la fiche (DXStore.scoreOf) — même modèle, même ancre.
+  const shownOf = (c) => (window.DXStore ? window.DXStore.scoreOf(symbol, c.ticker, duration) : null);
+  const effScore = (c) => shownOf(c)?.score ?? null;
 
   // Progression du scoring de CET indice (barre in-page, distincte de la
   // barre globale du haut qui couvre tout le site).
@@ -93,8 +90,14 @@ function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode, score
   }
 
   const pctColor = (v) => v >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)';
-  const liq2color = (l) => l === 'Élevée' ? 'var(--pos-bright)' : l === 'Bonne' ? 'var(--accent-hover)' : 'var(--warn)';
+  const pctOf = (v, sign) => (v == null ? '—' : (sign && v >= 0 ? '+' : '') + v.toFixed(1) + '%');
 
+  if (failed) return (
+    <div style={{ padding: 60, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>
+      Composition de {symbol} indisponible : le service ne répond pas.
+      <div style={{ marginTop: 14 }}><button onClick={() => setAttempt(a => a + 1)} style={{ font: '600 12px/1 var(--font-sans)', padding: '9px 18px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>Réessayer</button></div>
+    </div>
+  );
   if (loading) return (
     window.DXLoader ? (
       <window.DXLoader title={'Chargement de ' + symbol} steps={[
@@ -112,7 +115,7 @@ function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode, score
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       {/* Index header */}
-      {index && snap && (
+      {index && (
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
             <span style={{ fontSize: 36 }}>{index.country_flag}</span>
@@ -127,11 +130,13 @@ function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode, score
           </div>
           <div style={{ textAlign: 'right' }}>
             <div style={{ font: '800 26px/1 var(--font-mono)', color: 'var(--text)' }}>
-              {index.currency === 'EUR' ? '€' : '$'}{Number(snap.price).toLocaleString('fr-FR', { minimumFractionDigits: 2 })}
+              {snap ? (index.currency === 'EUR' ? '€' : '$') + Number(snap.price).toLocaleString('fr-FR', { minimumFractionDigits: 2 }) : '—'}
             </div>
-            <div style={{ font: '600 13px/1 var(--font-mono)', color: pctColor(snap.change), marginTop: 6 }}>
-              {snap.change >= 0 ? '▲' : '▼'} {Math.abs(snap.change).toFixed(2)}%
-            </div>
+            {snap ? (
+              <div style={{ font: '600 13px/1 var(--font-mono)', color: pctColor(snap.change), marginTop: 6 }}>
+                {snap.change >= 0 ? '▲' : '▼'} {Math.abs(snap.change).toFixed(2)}%
+              </div>
+            ) : <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 6 }}>cours indisponible</div>}
           </div>
         </div>
       )}
@@ -140,12 +145,12 @@ function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode, score
       {snap && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 10 }}>
           {[
-            { l: 'HV 30j', v: snap.hv30?.toFixed(1) + '%' },
-            { l: 'HV 1 an', v: snap.hv1y?.toFixed(1) + '%' },
-            { l: 'IV est.', v: snap.iv_est?.toFixed(1) + '%' },
-            { l: '5 jours', v: (snap.perf5d >= 0 ? '+' : '') + snap.perf5d?.toFixed(1) + '%', up: snap.perf5d },
-            { l: '30 jours', v: (snap.perf30d >= 0 ? '+' : '') + snap.perf30d?.toFixed(1) + '%', up: snap.perf30d },
-            { l: 'YTD', v: (snap.ytd >= 0 ? '+' : '') + snap.ytd?.toFixed(1) + '%', up: snap.ytd },
+            { l: 'HV 30j', v: pctOf(snap.hv30) },
+            { l: 'HV 1 an', v: pctOf(snap.hv1y) },
+            { l: snap.iv_source === 'estimated' ? 'IV estimée' : 'IV 30j', v: pctOf(snap.iv_est) },
+            { l: '5 jours', v: pctOf(snap.perf5d, true), up: snap.perf5d },
+            { l: '30 jours', v: pctOf(snap.perf30d, true), up: snap.perf30d },
+            { l: 'YTD', v: pctOf(snap.ytd, true), up: snap.ytd },
           ].map(m => (
             <div key={m.l} style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: '12px 14px' }}>
               <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)', marginBottom: 7 }}>{m.l}</div>
@@ -255,7 +260,7 @@ function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode, score
                       <div>
                         <div style={{ font: 'var(--type-ticker)', color: 'var(--text)', display: 'flex', alignItems: 'center', gap: 6 }}>
                           {c.ticker}
-                          {c.earnings && <span style={{ font: '600 9px/1 var(--font-sans)', padding: '2px 5px', borderRadius: 3, background: 'var(--warn-soft)', border: '1px solid var(--warn)', color: 'var(--warn)' }}>EARN</span>}
+                          {shownOf(c)?.result?.stock?.earnings_in_strategy && <span title="Résultats publiés avant l'échéance" style={{ font: '600 9px/1 var(--font-sans)', padding: '2px 5px', borderRadius: 3, background: 'var(--warn-soft)', border: '1px solid var(--warn)', color: 'var(--warn)' }}>EARN</span>}
                         </div>
                         <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 1 }}>{c.name}</div>
                       </div>
@@ -292,18 +297,7 @@ function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode, score
                   <td style={{ padding: '10px 14px', textAlign: 'right' }}>
                     {(() => {
                       const sc = effScore(c);
-                      if (sc != null) return (
-                        <span style={{
-                          font: '700 12px/1 var(--font-mono)', padding: '4px 8px', borderRadius: 'var(--radius)',
-                          background: sc >= 75 ? 'var(--pos-soft)' : sc >= 55 ? 'var(--warn-soft)' : 'var(--neg-soft)',
-                          color: sc >= 75 ? 'var(--pos-bright)' : sc >= 55 ? 'var(--warn)' : 'var(--neg-bright)',
-                          border: `1px solid ${sc >= 75 ? 'var(--pos)' : sc >= 55 ? 'var(--warn)' : 'var(--neg)'}`,
-                        }}>{sc}</span>
-                      );
-                      if (scoreProgress.running) return (
-                        <span style={{ font: '700 11px/1 var(--font-mono)', color: 'var(--text-dim)', letterSpacing: 3 }}>···</span>
-                      );
-                      return null;
+                      return sc != null || scoreProgress.running ? <window.ScorePill score={sc} /> : <span title="Score indisponible" style={{ color: 'var(--text-dim)' }}>—</span>;
                     })()}
                   </td>
                   {/* Action */}

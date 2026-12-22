@@ -20,15 +20,16 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
+// null = appel échoué (≠ [] = aucun résultat publié sur la période).
 async function oneSymbol(sym, from, to, token) {
   try {
     const r = await fetch(`${FINNHUB}/calendar/earnings?symbol=${encodeURIComponent(sym)}&from=${from}&to=${to}&token=${token}`, { signal: AbortSignal.timeout(6000) });
-    if (!r.ok) return [];
+    if (!r.ok) return null;
     const j = await r.json();
     return (j.earningsCalendar || [])
       .filter(e => e && e.date)
       .map(e => ({ symbol: sym, date: e.date, hour: e.hour || null, eps_est: e.epsEstimate ?? null }));
-  } catch { return []; }
+  } catch { return null; }
 }
 
 export default async (req) => {
@@ -47,10 +48,10 @@ export default async (req) => {
 
   // Fusionne, garde le PROCHAIN earnings par symbole, trie par date.
   const byNext = {};
-  for (const arr of lists) for (const e of arr) {
+  for (const arr of lists) for (const e of arr || []) {
     if (e.date < from || e.date > to) continue;
     if (!byNext[e.symbol] || e.date < byNext[e.symbol].date) byNext[e.symbol] = e;
   }
   const events = Object.values(byNext).sort((a, b) => a.date.localeCompare(b.date));
-  return Response.json({ events, from, to, days, requested: tickers.length, count: events.length });
+  return Response.json({ events, from, to, days, requested: tickers.length, count: events.length, failed: tickers.filter((_, i) => lists[i] == null) });
 };

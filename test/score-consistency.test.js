@@ -38,7 +38,6 @@ function loadApi({ anchor = null } = {}) {
     localStorage,
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
     CustomEvent: class { constructor(t) { this.type = t; } },
-    DXMock: { autoScore: () => ({ scoring: { score: -1 } }) },
     // Le store : seule autorité sur l'ancre canonique d'un indice.
     DXStore: { getRhoImpl: () => anchor },
   };
@@ -97,8 +96,9 @@ test("l'écart supprimé est bien celui qui était visible à l'écran", async (
   assert.ok(Math.abs((sans - avec) * 0.45 - 23.4) < 0.1, '≈ 23 points sur le score affiché');
 });
 
-test('getCachedScore ne ressert JAMAIS un score ancré au fail-safe', async () => {
-  // Le piège corrigé : getCachedScore lisait la clé « default », donc elle ne
+test('getCachedResult ne ressert JAMAIS un score ancré au fail-safe', async () => {
+  const cached = (api) => api.getCachedResult('SPX', 'AAPL', 30)?.scoring.score ?? null;
+  // Le piège corrigé : cette lecture prenait la clé « default », donc elle ne
   // pouvait ramener QUE des scores calculés sans ancre — et elle les servait à la
   // table de l'indice et au Builder, qui étaient pourtant justes. Un score gonflé
   // venu d'une liste contaminait ainsi des écrans sains.
@@ -106,16 +106,16 @@ test('getCachedScore ne ressert JAMAIS un score ancré au fail-safe', async () =
 
   // 1) Un écran score AVANT que l'ancre soit résolue → entrée « default » en cache.
   await api.autoScore('SPX', 'AAPL', 30);
-  assert.equal(api.getCachedScore('SPX', 'AAPL', 30), serverScore(null), 'sans ancre connue, on lit le cache sans ancre');
+  assert.equal(cached(api), serverScore(null), 'sans ancre connue, on lit le cache sans ancre');
 
   // 2) L'ancre arrive. Le score « default » ne doit plus être servi.
   win.DXStore.getRhoImpl = () => 0.25;
-  assert.equal(api.getCachedScore('SPX', 'AAPL', 30), null,
+  assert.equal(cached(api), null,
     "l'entrée non ancrée n'est plus comparable : on préfère ne rien rendre");
 
   // 3) Une fois rescoré sur l'ancre canonique, la lecture synchrone le retrouve.
   await api.autoScore('SPX', 'AAPL', 30);
-  assert.equal(api.getCachedScore('SPX', 'AAPL', 30), serverScore(0.25));
+  assert.equal(cached(api), serverScore(0.25));
 });
 
 test('deux ancres différentes ne se partagent pas la même entrée de cache', async () => {

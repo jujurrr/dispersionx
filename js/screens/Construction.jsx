@@ -53,6 +53,8 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
 
   const [loading,  setLoading]  = React.useState(true);
   const [base,     setBase]     = React.useState(null);
+  const [problem,  setProblem]  = React.useState(null);   // 'empty' (liste vide) | 'market' (cours indisponibles)
+  const [attempt,  setAttempt]  = React.useState(0);
   const [nIndex,   setNIndex]   = React.useState(1);
   /* Structure choisie POUR CETTE LISTE, mémorisée. La consigne venue du playbook
      Régime (« Construire en theta-flat ») n'existait que le temps de la navigation :
@@ -95,7 +97,7 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
   // marché) — l'hypothèse de nos backtests, donc la BORNE HAUTE du coût. C'est le seul levier de
   // coût qu'un particulier contrôle, et la littérature le désigne comme l'endroit où vit l'edge.
   const [fill, setFill] = React.useState(1);
-  const [implRho, setImplRho] = React.useState(null);              // ρ implicite du panier (source unifiée du site)
+  const [anchor, setAnchor] = React.useState(null);                // ancre de l'INDICE : { rho_impl, terms } (DXStore)
   const [savedTick, setSavedTick] = React.useState(0);
   const [importMsg, setImportMsg] = React.useState(null);
   const [shareOpen, setShareOpen] = React.useState(false);
@@ -152,10 +154,11 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
   // Charger données marché + grecs locaux (recalcul si durée change)
   React.useEffect(() => {
     if (!hasCtx) return;
-    let cancelled = false; setLoading(true);
+    let cancelled = false; setLoading(true); setProblem(null);
+    const stop = (why) => { if (!cancelled) { setBase(null); setProblem(why); setLoading(false); } };
     (async () => {
       const sg = window.DXRisk && window.DXRisk.straddleGreeks;
-      if (!sg) { if (!cancelled) setLoading(false); return; }
+      if (!sg) return stop('market');
       let tickers = []; const weightMap = {}; let listIdx = null;
       try {
         const list = await DXApi.getList(listId);
@@ -164,7 +167,7 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
         items.forEach(i => { if (i.ticker) weightMap[i.ticker] = i.weight ?? null; });
         listIdx = list?.index_symbol || null;
       } catch {}
-      if (!tickers.length) tickers = ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'META'];
+      if (!tickers.length) return stop('empty');
       // Source AUTORITAIRE de l'indice : la liste qu'on vient de charger. Les props
       // (`lists`) peuvent ne pas encore contenir une liste tout juste créée, et le
       // contexte peut retarder — composants et indice viennent ainsi du même objet.
@@ -182,24 +185,18 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
 
       // Prix négociable de l'indice = ETF proxy (QQQ, SPY…), pas le niveau
       // d'indice synthétique : primes, notionnels et hedge collent au broker.
-      let indexPrice = 600, indexIV = 18, indexEtf = idxSym, indexSpreadPct = null;
-      try {
-        const sn = await DXApi.getSnapshot(idxSym);
-        if (sn) {
-          indexIV = sn.iv_est || indexIV;
-          // Spread bid/ask réel du straddle ATM de l'ETF proxy — la jambe BON MARCHÉ de la
-          // dispersion. Sert au panneau « Coût réel ». null si non coté → repli sur la table.
-          indexSpreadPct = sn.atm_spread_pct ?? null;
-          const tr = window.DXProxy ? window.DXProxy.tradableIndex(sn, idxSym) : null;
-          if (tr && tr.price) { indexPrice = tr.price; indexEtf = tr.etf; }
-          else if (sn.price) indexPrice = sn.price;
-        }
-      } catch {}
+      const sn = await DXApi.getSnapshot(idxSym).catch(() => null);
+      const tr = sn && window.DXProxy ? window.DXProxy.tradableIndex(sn, idxSym) : sn;
+      const indexPrice = tr?.price ?? null, indexEtf = tr?.etf || idxSym, indexIV = sn?.iv_est ?? null;
+      // Sans cours ni IV d'indice, aucun dimensionnement : 600 $ et 18 % de repli donnaient un nombre de
+      // contrats d'apparence normale, et faux.
+      if (!(indexPrice > 0) || !(indexIV > 0)) return stop('market');
+      // Spread bid/ask réel du straddle ATM de l'ETF proxy — la jambe BON MARCHÉ de la
+      // dispersion. Sert au panneau « Coût réel ». null si non coté → repli sur la table.
+      const indexSpreadPct = sn.atm_spread_pct ?? null;
 
       // Prix + capitalisations boursières + volatilités réelles (en parallèle).
-      // La vol vient de la même source que le Volatility Lab (HV Yahoo) — repli
-      // synthVol si l'endpoint est indisponible : mêmes chiffres partout.
-      const priceMap = {}, mcapMap = {}, volLive = {};
+      const quoteMap = {}, mcapMap = {}, volLive = {};
       const [quotes, mcaps, volBatch, impl] = await Promise.all([
         DXApi.batchQuotes(tickers).catch(() => null),
         DXApi.getMarketCaps(tickers).catch(() => null),
@@ -207,40 +204,39 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
         // IV d'option RÉELLE par composant (même source que le reprix du suivi & le score).
         // Sert d'IV d'entrée → le mark-to-market compare enfin réel↔réel, plus proxy-HV↔réel.
         (DXApi.impliedCorrelation ? DXApi.impliedCorrelation(idxSym, tickers, null, duration).catch(() => null) : Promise.resolve(null)),
+        window.DXStore ? window.DXStore.loadIndex(idxSym).catch(() => null) : null,
       ]);
-      (quotes || []).forEach(r => { if (r?.ticker) priceMap[r.ticker] = parseFloat(r.price) || null; });
+      (quotes || []).forEach(r => { if (r?.ticker) quoteMap[r.ticker] = r; });
       (mcaps || []).forEach(r => { if (r?.ticker && r.mcap != null && r.mcap > 0) mcapMap[r.ticker] = r.mcap; });
       (volBatch?.results || []).forEach(r => { if (r?.ticker && !r.error) volLive[r.ticker] = r; });
       // Vraie IV d'option par nom (repli sur le proxy HV si absente — non-cassant).
       const realIvMap = {};
       if (impl && Array.isArray(impl.per_name)) impl.per_name.forEach(p => { if (p && p.ticker && p.iv > 0) realIvMap[p.ticker] = p.iv; });
 
-      // Poids indice connu (composition réelle) — repli quand pas de market cap.
-      const idxComps = window.DXMock?.getComponents ? window.DXMock.getComponents(idxSym) : [];
-      const idxWeights = {}; idxComps.forEach(c => { if (c.ticker && c.weight != null) idxWeights[c.ticker] = c.weight; });
+      // Composition réelle de l'indice : secteur, et poids quand la capitalisation manque (Europe).
+      const comps = new Map(((window.DXStore && window.DXStore.getIndexData(idxSym)?.components) || []).map(c => [c.ticker, c]));
 
       const idxG = sg(indexPrice, indexIV, duration);
+      const excluded = [];
       const perTicker = tickers.map(t => {
-        const v = window.DXMock?.synthVol ? window.DXMock.synthVol(t, idxSym) : {};
-        const live = volLive[t];
-        if (live) ['iv_est', 'hv30', 'beta'].forEach(k => { if (live[k] != null) v[k] = live[k]; });
-        const price = priceMap[t] || 100;
-        // IV = vraie IV d'option (réelle, comme le suivi/le score) ; repli proxy HV si absente.
-        const iv = realIvMap[t] != null ? realIvMap[t] : (v.iv_est != null ? v.iv_est : 30);
-        const hv = v.hv30  != null ? v.hv30  : 27;
-        const beta = v.beta != null ? v.beta : 1.0;
-        const mcap = mcapMap[t] != null ? mcapMap[t] : null;
-        const weight = (weightMap[t] != null ? weightMap[t] : (idxWeights[t] != null ? idxWeights[t] : null));
+        const live = volLive[t] || {}, q = quoteMap[t] || {}, comp = comps.get(t) || {};
+        const price = parseFloat(q.price) || null;
+        // IV = vraie IV d'option à l'échéance choisie (comme le suivi/le score), sinon celle à 30 j.
+        const iv = realIvMap[t] ?? live.iv_est ?? null;
+        if (!(price > 0) || !(iv > 0)) { excluded.push(t); return null; }
         // spread_pct = spread bid/ask RÉEL du straddle ATM (% du mid), mesuré sur les options cotées
         // à ~30 j. null sans mesure récente en séance → le panneau de coût se replie sur DXCostComp.
-        return { ticker: t, price, iv, hv, beta, mcap, sector: v.sector || 'Autre', weight, g: sg(price, iv, duration), spreadPct: live?.spread_pct ?? null };
-      });
+        return { ticker: t, price, priceLocal: parseFloat(q.price_local) || null, currency: q.currency || 'USD',
+          iv, ivEst: realIvMap[t] == null && live.iv_src === 'hv_estimate', hv: live.hv30 ?? null, beta: live.beta ?? null,
+          mcap: mcapMap[t] ?? null, sector: comp.sector || 'Autre', weight: weightMap[t] ?? comp.weight ?? null, g: sg(price, iv, duration), spreadPct: live.spread_pct ?? null };
+      }).filter(Boolean);
+      if (!perTicker.length) return stop('market');
       // La clé reste `indexSym` : c'est sous ce nom que le reste du module lit
       // l'indice de la base (`base.indexSym`).
-      if (!cancelled) { const _b = { indexSym: idxSym, indexEtf, indexPrice, indexIV, indexSpreadPct, idxG, perTicker }; _constrCache[listId] = { sig: _sig, base: _b, at: Date.now() }; setBase(_b); setLoading(false); }
+      if (!cancelled) { const _b = { indexSym: idxSym, indexEtf, indexPrice, indexIV, indexSpreadPct, idxG, perTicker, excluded }; _constrCache[listId] = { sig: _sig, base: _b, at: Date.now() }; setBase(_b); setLoading(false); }
     })();
     return () => { cancelled = true; };
-  }, [listId, indexSym, duration]);
+  }, [listId, indexSym, duration, attempt]);
 
   // Dimensionnement : chaque jambe reçoit une part du vega indice selon la
   // base de pondération choisie, puis on convertit cette cible de vega en
@@ -414,18 +410,19 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
     };
   }, [sized, base, nIndex]);
 
-  // ── ρ implicite du panier (source unifiée du site : formule CBOE sur IV réelles, vega-pondérée
-  //    — la même que le Correlation Lab, le score et l'auto-chercheur). Sert au seuil de
-  //    rentabilité plus bas. Non-bloquant : indisponible → le panneau masque le break-even. ──
-  const rhoKey = sized ? sized.comps.map(c => c.ticker).join(',') : '';
+  // ── ρ implicite de l'INDICE (DXStore) : le chiffre du Dashboard, du score et du Correlation Lab. Sert
+  //    au seuil de rentabilité plus bas. Calculée jusqu'ici sur les seuls titres du panier, elle donnait un
+  //    second « prix de marché » de la corrélation, différent de celui de tous les autres écrans.
   React.useEffect(() => {
-    if (!rhoKey || !DXApi.impliedCorrelation) return;
+    const S = window.DXStore;
+    setAnchor(null);
+    if (!base || !S || !S.getAnchor) return;
     let cancelled = false;
-    DXApi.impliedCorrelation(indexSym, rhoKey.split(','), null, duration)
-      .then(r => { if (!cancelled && r && r.rho_impl != null) setImplRho(r.rho_impl); })
-      .catch(() => {});
+    const D = [14, 30, 45, 60, 90].reduce((b, x) => (Math.abs(x - duration) < Math.abs(b - duration) ? x : b));
+    S.resolveRhoImpl(base.indexSym, D).then(r => { if (!cancelled && r != null) setAnchor(S.getAnchor(base.indexSym, D)); }).catch(() => {});
     return () => { cancelled = true; };
-  }, [rhoKey, indexSym, duration]);
+  }, [base, duration]);
+  const implRho = anchor ? anchor.rho_impl : null;
 
   // ── COÛT RÉEL D'EXÉCUTION (brique 3) ────────────────────────────────────────
   // Le chiffre décisif de toute la recherche : la dispersion est structurellement LONGUE la jambe
@@ -481,24 +478,16 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
     const hedgeCost = Number((hedgeNotional * HEDGE_SPREAD).toFixed(1));
     const totalAll = Number((bc.total + hedgeCost).toFixed(1));
 
-    // Seuil de rentabilité : jusqu'où la corrélation réalisée doit tomber, sous ce que le marché
-    // price, pour que le trade couvre juste son spread. Poids = ceux du trade (répartition du vega
-    // choisie), σ = les IV réelles → cohérent avec le panier réellement construit.
-    const names = sized.comps.map(c => ({ w: c.share / 100, sigma: c.iv / 100 }));
+    // Seuil de rentabilité : jusqu'où la corrélation réalisée de l'indice doit tomber, sous ce que le marché
+    // price, pour que la jambe indice rapporte de quoi couvrir le spread. Termes de l'indice COMPLET (ancre) :
+    // la formule Cboe ne vaut que pour un panier qui EST l'indice.
+    const terms = anchor && anchor.terms;
+    // Nombre EFFECTIF de titres (Herfindahl inverse) : 30 noms dont un pèse 80 % n'en valent pas 30. Ce
+    // seuil suppose que les titres réalisent leur volatilité implicite, ce qui n'est vrai qu'en moyenne :
+    // sous une douzaine de noms, c'est leur sort propre qui décide. Nos backtests en utilisent 29-30.
+    const nEff = 1 / sized.comps.reduce((s, c) => s + (c.share / 100) ** 2, 0);
 
-    // ── Représentativité du panier (garde-fou) ──
-    // La formule CBOE ne vaut que pour un panier qui RÉPLIQUE l'indice. Son terme B = Σwᵢ²σᵢ²
-    // décroît en 1/N : sur un petit panier B approche σ_I², et ρ_impl s'effondre MÉCANIQUEMENT
-    // (σ_I 14 %, composants ~28 % → ρ_impl = 0,22 à 30 noms, 0,17 à 10, 0,06 à 5, clamp à 3).
-    // Sans ce garde-fou, une liste de 5 noms afficherait « rentabilité inatteignable » à cause
-    // d'un artefact de formule, pas du marché — le faux verdict que ce panneau doit combattre.
-    // Mesure : nombre EFFECTIF de noms (Herfindahl inverse), qui pénalise aussi la concentration —
-    // 30 noms dont un pèse 80 % ne réplique pas davantage l'indice. Nos backtests : 29-30 noms.
-    const nEff = 1 / names.reduce((s, n) => s + n.w * n.w, 0);
-    const REPRESENTATIVE_MIN = 12;   // sous ce seuil, le biais dépasse ~20 % → on n'affiche pas
-    const representative = nEff >= REPRESENTATIVE_MIN;
-
-    // ── Neutralité vega (2ᵉ garde-fou) ──
+    // ── Neutralité vega (garde-fou) ──
     // Tout ce modèle exprime le P&L par $1 de vega INDICE : le gain de dispersion vient du short
     // indice qui réalise moins que son implicite quand la corrélation baisse. Ça ne tient que si
     // le vega des composants compense celui de l'indice. Si le panier est net long vega (cas
@@ -506,12 +495,12 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
     // pèsent ~10× le vega indice), le P&L est piloté par la volatilité des composants et plus du
     // tout par la corrélation → le seuil de rentabilité, lui, deviendrait faux.
     const vegaBalanced = Math.abs(sized.netVega) <= 0.25 * sized.idxVega;
-    const be = (implRho != null && representative && vegaBalanced)
-      ? rhoBreakeven({ rhoImpl: implRho, names, vegaIndex: sized.idxVega, cost: totalAll }) : null;
+    const be = (terms && vegaBalanced)
+      ? rhoBreakeven({ rhoImpl: implRho, names: terms, vegaIndex: sized.idxVega, cost: totalAll }) : null;
     // Marge MAXIMALE théoriquement captable : la vol que l'indice perdrait si la corrélation
     // passait de ce que le marché price à zéro (le meilleur cas absolu d'une dispersion). Si le
     // spread dépasse ça, le trade est perdant par construction — le chiffre qui le dit.
-    const sImpl = implRho != null ? window.DXCost.sigmaIndexAt(implRho, names) : null;
+    const sImpl = terms ? window.DXCost.sigmaIndexAt(implRho, terms) : null;
     const maxCapturePts = (sImpl != null && be) ? sImpl * 100 - be.floorSigmaPts : null;
     // Prime de corrélation à capturer (en points) = ce que ρ doit céder rien que pour rentrer dans
     // ses frais. On la situe dans SON histoire via la même baseline que le panneau Régime du
@@ -534,14 +523,14 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
     const nLive = legs.filter(l => l.src === 'live').length;
     return {
       legs, idxSpread, ...bc, total: totalAll, optionCost: bc.total, hedgeCost, be, needPremiumPts, needPct, tenorLabel, maxCapturePts,
-      nEff, representative, REPRESENTATIVE_MIN, vegaBalanced,
+      vegaBalanced, nEff,
       medianPremiumPts: bl ? bl.premiumPts[10] : null,
       baseline: bl,
       nLive, nHist: legs.length - nLive,
       // % de la prime nette encaissée que le spread (options + couverture Δ) consomme.
       premiumBurn: sized.netPremium > 0 ? totalAll / sized.netPremium : null,
     };
-  }, [base, sized, duration, fill, nIndex, implRho, indexSym, deltaHedge]);
+  }, [base, sized, duration, fill, nIndex, anchor, indexSym, deltaHedge]);
 
   // ── Échéances COMMUNES à tous les sous-jacents, calculées 1× au chargement ──
   // Dès que le panier est prêt, on récupère (sur la vraie chaîne d'options)
@@ -590,7 +579,8 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
       hedgeUnits: deltaHedge === 'index' ? sized.hedgeUnits : (deltaHedge === 'legs' ? sized.idxLegHedgeUnits : 0),
       hedgeNotional: deltaHedge === 'index' ? sized.indexHedgeNotional : (deltaHedge === 'legs' ? sized.legsHedgeNotional : 0),
       components: sized.comps.map(c => ({
-        ticker: c.ticker, price: c.price, iv: c.iv, hv: c.hv, beta: c.beta,
+        ticker: c.ticker, price: c.price, iv: c.iv, ivEst: c.ivEst, hv: c.hv, beta: c.beta,
+        ...(c.currency !== 'USD' ? { priceLocal: c.priceLocal, currency: c.currency } : null),   // strikes IBKR dans la devise de cotation
         sector: c.sector, weight: c.weightUsed, weightEst: c.weightEst, nContracts: c.nContracts,
         vega: c.vega, theta: c.theta, premium: c.premium, delta: c.delta,
         gamma: c.gamma,   // convexité par jambe : P&L gamma = gamma · (ΔS/S)²
@@ -691,6 +681,16 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
     );
   }
 
+  if (!loading && problem) return (
+    <div style={{ padding: 40, textAlign: 'center', background: 'var(--bg-card)', border: '1px dashed var(--border)', borderRadius: 'var(--radius-lg)', color: 'var(--text-muted)', font: 'var(--type-body)' }}>
+      {problem === 'empty'
+        ? 'Cette liste est vide : ajoutez des actions pour dimensionner une position.'
+        : 'Cours ou volatilité indisponibles pour le moment : rien à dimensionner sans prix réels.'}
+      <div style={{ marginTop: 14 }}>
+        <button onClick={() => problem === 'empty' ? onNav && onNav('list-detail', { listId }) : setAttempt(a => a + 1)} style={{ font: '600 12px/1 var(--font-sans)', padding: '9px 18px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>{problem === 'empty' ? 'Ouvrir la liste' : 'Réessayer'}</button>
+      </div>
+    </div>
+  );
   if (loading || !sized) return (
     window.DXLoader ? (
       <window.DXLoader title="Construction de la stratégie" steps={[
@@ -741,6 +741,13 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
         <BeginnerExplanationBox>
           La position est <strong>quasi delta-neutre</strong> (straddles ATM, peu sensibles à un petit mouvement directionnel) — le résidu se couvre dans la section « Neutraliser le delta ». Le sizing <strong>vega-neutre</strong> ajuste le nombre de contrats composants pour que leur sensibilité à la volatilité compense celle de la jambe indice short — il ne reste que le pari sur la <strong>dispersion</strong> et la corrélation.
         </BeginnerExplanationBox>
+      )}
+
+      {(base.excluded.length > 0 || base.perTicker.some(t => t.ivEst)) && (
+        <WarningPanel tone="warn" title="Données incomplètes">
+          {base.excluded.length > 0 && <div>Absents du dimensionnement, faute de cours ou de volatilité : <strong>{base.excluded.join(', ')}</strong>.</div>}
+          {base.perTicker.some(t => t.ivEst) && <div>IV estimée depuis la volatilité historique, sans options accessibles : <strong>{base.perTicker.filter(t => t.ivEst).map(t => t.ticker).join(', ')}</strong>. Vérifiez-la chez votre courtier avant de vous fier au nombre de contrats.</div>}
+        </WarningPanel>
       )}
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.25fr', gap: 18, alignItems: 'start' }}>
@@ -1136,6 +1143,11 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
                     <span style={{ color: 'var(--text-soft)' }}>Prime de corrélation à capturer</span>
                     <span style={{ color: tone }}>{costModel.needPremiumPts.toFixed(1)} pts</span>
                   </div>
+                  {costModel.nEff < 12 && (
+                    <div style={{ font: 'var(--type-caption)', color: 'var(--warn)', marginTop: 8, lineHeight: 1.5 }}>
+                      Panier concentré : <strong>{costModel.nEff.toFixed(1)} titres effectifs</strong>. Ce seuil ne porte que sur la jambe indice ; avec si peu de titres, le résultat dépendra surtout de ce que fera chacun d'eux. Une vraie dispersion en demande une trentaine.
+                    </div>
+                  )}
                   {pct != null && costModel.baseline && (
                     <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 8, lineHeight: 1.5 }}>
                       {pct >= 80
@@ -1155,18 +1167,6 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
                 {' '}Les trois leviers : allonger l'échéance (le spread d'un composant se resserre de ~12 % à 30 j à ~7 % à 90 j), ne garder que les noms les plus liquides, et travailler vos ordres au lieu de traverser le marché.
               </WarningPanel>
             )
-          ) : !costModel.representative ? (
-            /* Ordre volontaire : la représentativité passe AVANT la neutralité vega. Un panier de
-               5 noms est aussi, presque toujours, déséquilibré en vega — mais lui conseiller de
-               rééquilibrer l'enverrait sur une fausse piste : même parfaitement neutre, son ρ_impl
-               resterait au clamp. On énonce d'abord la contrainte structurelle, puis le réglage. */
-            <WarningPanel tone="warn" title="Panier trop concentré pour un seuil de rentabilité fiable">
-              Votre panier compte <strong>{costModel.nEff.toFixed(1)} noms effectifs</strong> (une mesure qui tient compte de la concentration : {sized.comps.length} composants, mais les poids sont inégaux). En dessous d'une douzaine, la corrélation implicite s'effondre <strong>mécaniquement</strong> — un artefact de la formule, pas un signal du marché — et tout seuil de rentabilité calculé dessus serait faux.
-              {' '}Le coût ci-dessus, lui, est bien réel.
-              <div style={{ marginTop: 8 }}>
-                Plus profondément : short indice contre une poignée de titres n'est pas une dispersion, c'est un pari sur ces titres-là. Une vraie dispersion veut un panier qui <strong>réplique l'indice</strong> — nos backtests en utilisent une trentaine. Ajoutez des composants ou répartissez les poids pour rendre ce seuil calculable.
-              </div>
-            </WarningPanel>
           ) : !costModel.vegaBalanced ? (
             sizing === 'vega_neutral' ? (
             <WarningPanel tone="warn" title="Rééquilibrez le vega pour obtenir un seuil de rentabilité">
@@ -1183,7 +1183,7 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
             )
           ) : (
             <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>
-              Seuil de rentabilité indisponible : la corrélation implicite du panier n'a pas pu être calculée.
+              Seuil de rentabilité indisponible : la corrélation implicite de {base.indexSym} n'est pas mesurable.
             </div>
           )}
 

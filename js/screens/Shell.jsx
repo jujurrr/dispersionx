@@ -405,7 +405,7 @@ function Sidebar({ active, onNav, lists, user, pro, isMobile }) {
                 onMouseEnter={e => { e.currentTarget.style.background = 'var(--bg-hover)'; }}
                 onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
               >
-                <span style={{ width: 6, height: 6, borderRadius: '50%', flexShrink: 0, background: list.avg_score > 60 ? 'var(--pos)' : 'var(--warn)' }} />
+                <span style={{ width: 6, height: 6, borderRadius: '50%', flexShrink: 0, background: window.scoreInk(window.DXStore.listScore(list)) }} />
                 <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{list.name}</span>
                 <span style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', flexShrink: 0 }}>{list.n_items}</span>
               </a>
@@ -419,7 +419,7 @@ function Sidebar({ active, onNav, lists, user, pro, isMobile }) {
       <div>
         {window.ActivityFeed ? <window.ActivityFeed /> : null}
         <div style={{ padding: '11px 14px', borderTop: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 7 }}>
-          {/* Statut : mode réel (connecté) ou démo */}
+          {/* Statut : compte connecté ou mode invité */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-soft)' }}>
             <span style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: cloudOn ? 'var(--pos)' : 'var(--warn)', boxShadow: cloudOn ? '0 0 0 3px var(--pos-soft)' : 'none' }} />
             {cloudOn ? (
@@ -497,7 +497,7 @@ function MarketStatus({ apiOn }) {
       >
         <span style={{ width: 6, height: 6, borderRadius: '50%', background: mainOpen ? 'var(--pos)' : 'var(--text-dim)' }} />
         {window.t ? window.t(mainOpen ? 'Marché ouvert' : 'Marché fermé') : (mainOpen ? 'Marché ouvert' : 'Marché fermé')}
-        {!apiOn && <span style={{ color: 'var(--text-dim)' }}>· {window.t ? window.t('démo') : 'démo'}</span>}
+        {!apiOn && <span style={{ color: 'var(--text-dim)' }}>· {window.t ? window.t('hors ligne') : 'hors ligne'}</span>}
         <span style={{ fontSize: 8, color: 'var(--text-dim)', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform var(--dur-fast) var(--ease)' }}>▾</span>
       </button>
 
@@ -709,21 +709,17 @@ function useToasts() {
 function buildTickerCatalog(lists) {
     const map = {};
 
-    // 1. Pré-remplir avec TOUS les composants connus des indices (noms inclus)
-    const INDEX_SYMS = ['SPX', 'NDX', 'DJI', 'CAC', 'DAX'];
-    if (window.DXMock?.getComponents) {
-      INDEX_SYMS.forEach(idx => {
-        (window.DXMock.getComponents(idx) || []).forEach(c => {
-          if (!c.ticker) return;
-          if (!map[c.ticker]) {
-            map[c.ticker] = { ticker: c.ticker, name: c.name || null, score: c.score ?? null, primaryIndex: idx, indices: [idx], inLists: [] };
-          } else {
-            if (!map[c.ticker].indices.includes(idx)) map[c.ticker].indices.push(idx);
-            if (!map[c.ticker].name && c.name) map[c.ticker].name = c.name;
-          }
-        });
+    // 1. Composition RÉELLE de tous les indices (DXStore) — toutes les actions, pas la douzaine de
+    //    titres de démonstration d'avant.
+    const S = window.DXStore;
+    const scoreIn = (idx, t) => (S && S.scoreOf ? S.scoreOf(idx, t)?.score ?? null : null);
+    ['SPX', 'NDX', 'DJI', 'CAC', 'DAX'].forEach(idx => {
+      (((S && S.getIndexData(idx)) || {}).components || []).forEach(c => {
+        if (!c.ticker) return;
+        if (!map[c.ticker]) map[c.ticker] = { ticker: c.ticker, name: c.name || null, score: scoreIn(idx, c.ticker), primaryIndex: idx, indices: [idx], inLists: [] };
+        else map[c.ticker].indices.push(idx);
       });
-    }
+    });
 
     // 2. Enrichir / surcharger avec les données des listes utilisateur
     (lists || []).forEach(list => {
@@ -733,12 +729,11 @@ function buildTickerCatalog(lists) {
         const t  = item.ticker;
         const sd = item.score_data;
         const name  = sd?.stock?.name || sd?.name || sd?.company || null;
-        const score = item.score ?? sd?.composite_score?.score ?? sd?.score ?? null;
+        const score = scoreIn(idx, t);
         if (!map[t]) {
           map[t] = { ticker: t, name, score, primaryIndex: idx, indices: [idx], inLists: [list.name] };
         } else {
-          if (name) map[t].name = name;                     // nom calculé > nom mock
-          if (score != null) map[t].score = score;          // score réel > score mock
+          if (score != null) map[t].score = score;          // score face à l'indice de la liste
           if (!map[t].indices.includes(idx)) map[t].indices.push(idx);
           map[t].primaryIndex = idx;                        // indice de la liste utilisateur en priorité
           if (!map[t].inLists.includes(list.name)) map[t].inLists.push(list.name);
@@ -748,7 +743,18 @@ function buildTickerCatalog(lists) {
 
     return Object.values(map).sort((a, b) => a.ticker.localeCompare(b.ticker));
 }
-function useTickerCatalog(lists) { return React.useMemo(() => buildTickerCatalog(lists), [lists]); }
+function useTickerCatalog(lists) {
+  // Se complète quand les indices et leurs scores arrivent (au plus une fois par seconde : le
+  // scoring émet des dizaines de mises à jour).
+  const [v, setV] = React.useState(0);
+  React.useEffect(() => {
+    let id = null;
+    const onUpd = () => { if (!id) id = setTimeout(() => { id = null; setV(x => x + 1); }, 1000); };
+    window.addEventListener('dx-index-update', onUpd);
+    return () => { clearTimeout(id); window.removeEventListener('dx-index-update', onUpd); };
+  }, []);
+  return React.useMemo(() => buildTickerCatalog(lists), [lists, v]);
+}
 
 function filterCatalog(catalog, q) {
   if (!q) return [];
@@ -770,7 +776,6 @@ window.DXTickerSearch = { build: buildTickerCatalog, filter: filterCatalog };
 
 function SuggestionItem({ item, focused, onPick }) {
   const score = item.score;
-  const scoreColor = score == null ? 'var(--text-dim)' : score >= 75 ? 'var(--pos-bright)' : score >= 55 ? 'var(--warn)' : 'var(--neg-bright)';
   return (
     <button
       onMouseDown={e => { e.preventDefault(); onPick(item); }}
@@ -798,7 +803,7 @@ function SuggestionItem({ item, focused, onPick }) {
         </div>
       </div>
       {score != null && (
-        <span style={{ font: '700 12px/1 var(--font-mono)', color: scoreColor, flexShrink: 0 }}>{Math.round(score)}</span>
+        <span style={{ font: '700 12px/1 var(--font-mono)', color: window.scoreInk(score), flexShrink: 0 }}>{Math.round(score)}</span>
       )}
     </button>
   );
@@ -876,14 +881,14 @@ function ModuleCtxPicker({ lists, onCtx, title, subtitle }) {
                   color: 'var(--text)', transition: 'all var(--dur-fast) var(--ease)', textAlign: 'left',
                 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: (list.avg_score || 0) > 60 ? 'var(--pos)' : 'var(--warn)' }} />
+                  <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, background: window.scoreInk(window.DXStore.listScore(list)) }} />
                   <span style={{ font: '600 13px/1 var(--font-sans)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{list.name}</span>
                 </div>
                 <div style={{ display: 'flex', gap: 8, font: 'var(--type-caption)', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
                   <span>{list.n_items || 0} actions</span>
                   <span>·</span>
                   <span style={{ font: '600 10px/1.4 var(--font-mono)', padding: '1px 5px', borderRadius: 3, background: 'var(--bg-elevated)', border: '1px solid var(--border)' }}>{list.index_symbol || 'SPX'}</span>
-                  {list.avg_score ? <span>· {list.avg_score.toFixed(0)} pts</span> : null}
+                  {window.DXStore.listScore(list) != null ? <span>· score {window.DXStore.listScore(list)}</span> : null}
                 </div>
               </button>
             ))}

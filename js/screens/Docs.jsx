@@ -15,8 +15,8 @@ function Docs({ mode }) {
     { title: 'ρ̄ moyen (Markowitz)', formula: 'ρ̄ = (σ²_idx − Σ wᵢ²σᵢ²) / (2 Σᵢ<ⱼ wᵢ wⱼ σᵢ σⱼ)' },
   ];
 
-  // Seuils de BADGE par modèle (0–100). Alignés sur js/store.js (ALT_TH / getScoreModel) et
-  // api/stocks/auto-score.js. Le COÛT d'exécution est délibérément HORS du score (l'y intégrer
+  // Seuils de BADGE par modèle (0–100). Source unique : js/lib/score-model.js (un test
+  // vérifie que ce tableau dit la même chose). Le COÛT d'exécution est délibérément HORS du score (l'y intégrer
   // dégradait le classement — testé) : il est affiché à part, car c'est lui qui décide du P&L net.
   const scoreModels = [
     { model: 'V1 — pondéré (historique)', fort: '≥ 75', mod: '≥ 55', scale: 'Somme de 5 sous-scores (corrélation, IV-rank, events, idio, liquidité), 0–100.' },
@@ -25,11 +25,13 @@ function Docs({ mode }) {
   ];
 
   const sources = [
-    { status: 'Volatilité implicite & HV', desc: 'Alpaca (options US, flux indicatif différé ~15 min) : IV ATM réelle par échéance, interpolée en variance au DTE choisi. Chaque indice est lu sur son ETF coté : SPY, QQQ, DIA, et EWQ / EWG pour le CAC 40 / DAX 40. Les composants européens sans options US sont estimés (décroissance temporelle).' },
+    { status: 'Volatilité implicite & HV', desc: 'Alpaca (options US, flux indicatif différé ~15 min) : IV ATM réelle par échéance, interpolée en variance au DTE choisi. Chaque indice est lu sur son ETF coté : SPY, QQQ, DIA, et EWQ / EWG pour le CAC 40 / DAX 40. Les composants européens, sans options US, ont une IV estimée depuis leur volatilité historique (60 séances × 1,15), toujours signalée (≈) : elle ne sert ni à une prime IV − HV, ni à une corrélation implicite.' },
     { status: 'Grecs (Δ, Γ, vega, theta)', desc: 'Calculés en Black-Scholes sur straddle ATM (strike fixe), à partir du spot et de l\'IV réels. Le delta net part ~neutre et dérive avec le sous-jacent (gamma).' },
     { status: 'Spreads (coût d\'exécution)', desc: 'Écart bid/ask du straddle ATM, mesuré en pleine séance US et conservé une semaine. Les cotations de clôture, 2 à 3 fois plus larges, sont écartées. À défaut de mesure récente : médiane 2022-2026 du titre, puis estimation (toujours le cas des composants européens).' },
     { status: 'Prix', desc: 'Yahoo Finance (clôtures + variations jour / semaine) et Finnhub (quasi temps réel), agrégés. Données différées — usage pédagogique.' },
-    { status: 'Corrélation', desc: 'ρ implicite (baromètre ~2 ans + rang percentile) vs ρ̂ réalisée multi-fenêtre (20 / 60 / 120 / 252 j) ; prime de corrélation et z-score.' },
+    { status: 'Corrélation', desc: 'ρ implicite : formule Cboe sur les IV d\'options de l\'indice et de ses 50 plus gros poids ; un seul chiffre par indice, le même sur tous les écrans. Son rang se lit dans l\'historique réel des options (2020-2026 pour le S&P 500 et le Nasdaq 100, 2022-2026 pour le Dow). ρ̂ réalisée : moyenne des corrélations de paires sur 60 séances, rendements appariés par date. Non mesurable sur le CAC et le DAX, dont les composants n\'ont pas d\'options accessibles.' },
+    { status: 'Scénarios de risque', desc: 'Chaque jambe est réévaluée en Black-Scholes à strike fixe. Quand l\'indice bouge, chaque titre suit selon sa volatilité et la corrélation du scénario, plus un mouvement propre. Vérifié sur les 13 semaines de 2020 à 2025 où le S&P 500 a perdu 4 % ou plus : les straddles achetés y ont gagné à chaque fois, et la jambe indice vendue a perdu davantage 10 fois sur 13.' },
+    { status: 'Backtest de la prime', desc: 'À chaque entrée : ρ implicite de l\'indice lue sur les options de l\'époque, moins ρ̂ réalisée par le panier jusqu\'à l\'échéance. Entrées sans recouvrement, période de sélection du panier exclue, marge d\'erreur affichée. Ce n\'est pas un P&L.' },
     { status: 'Résultats (earnings)', desc: 'Calendrier des résultats à venir — avertissement quand une date tombe dans la fenêtre de la stratégie.' },
     { status: 'Suivi mark-to-market', desc: 'Reprise des positions au marché réel (spot + IV) : P&L, grecs nets, snapshots quotidiens et courbe d\'évolution du P&L.' },
   ];

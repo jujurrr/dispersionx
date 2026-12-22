@@ -56,7 +56,10 @@ function loadStore(implSeq, comps = COMPS) {
     clearInterval: () => {}, clearTimeout: () => {},
     Date, JSON, Math, String, Number, Object, Array, isFinite, isNaN, parseFloat, parseInt, Set, Map, Promise, Error,
   });
-  vm.runInContext(readFileSync(new URL('../js/store.js', import.meta.url), 'utf8'), ctx);
+  for (const f of ['lib/score-model.js', 'lib/alt-score.js', 'store.js']) {
+    vm.runInContext(readFileSync(new URL('../js/' + f, import.meta.url), 'utf8'), ctx);
+    Object.assign(win, { DXScoreModel: ctx.DXScoreModel, DXAltScore: ctx.DXAltScore });   // globalThis === window dans un navigateur
+  }
   return { store: win.DXStore, calls, api };
 }
 
