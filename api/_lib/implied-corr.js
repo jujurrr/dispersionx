@@ -6,7 +6,8 @@
 // construction : sur des données aléatoires sans aucune prime, le backtest annonçait 95 % de
 // réussite. Ne jamais réintroduire de volatilité réalisée dans ce fichier.
 
-import { ivBundle } from './market-data.js';
+import '../../js/lib/premium.js';   // → globalThis.DXPremium : seuil et verdict de la prime
+import { ivBundle, mapLimit } from './market-data.js';
 import { kvCacheGet, kvCacheSet } from './iv-cache.js';
 import { impliedCorrelation, vegaWeights, vegaShares, basketTerms } from './dispersion-math.js';
 import { recordIv, readHistory } from './iv-history.js';
@@ -16,16 +17,6 @@ import { INDEX_DATA } from '../indices/[symbol]/components.js';
 const MAX_NAMES = 50;               // borne les appels à la source (les gros poids dominent ρ_impl)
 const TTL_MS = 15 * 60 * 1000;      // cache résultat 15 min (aligné sur le cache IV)
 const MIN_COVERAGE = 0.4;           // en-dessous, l'estimation est trop biaisée → fail-safe
-
-// Concurrence bornée : jamais plus de `limit` requêtes simultanées à la source d'options.
-export async function mapLimit(items, limit, fn) {
-  const out = new Array(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); }
-  }));
-  return out;
-}
 
 // Les poids font partie de la clé : le même panier équipondéré donne une autre corrélation.
 function hashPanel(pairs) {
@@ -120,17 +111,20 @@ export function realizedBasket(index) {
 }
 
 const WEEK_MS = 7 * 86400000;
+const FIRST_RECORD = '2026-12-23';   // les relevés d'avant utilisaient d'anciennes compositions d'indices (Nasdaq : 0,29 au lieu de 0,24)
 const parse = (s) => s.split(' ').map(p => ({ d: `${p.slice(0, 4)}-${p.slice(4, 6)}-${p.slice(6, 8)}`, rho: Number(p.slice(9)) }));
 
-// Historique RÉEL de l'ancre : [{ d, rho }] hebdomadaire, ou null si l'indice n'en a pas (CAC et DAX :
-// leurs composants n'ont pas d'options cotées aux États-Unis). Base ThetaData 2020-2026, prolongée par
-// les relevés quotidiens (ramenés à un par semaine, pour que chaque époque pèse autant).
+// Historique RÉEL de l'ancre : [{ d, rho, real }] hebdomadaire, ou null si l'indice n'en a pas (CAC et DAX :
+// leurs composants n'ont pas d'options cotées aux États-Unis). Base 2020-2026, avec les titres et les poids
+// de chaque époque, prolongée par les relevés quotidiens (ramenés à un par semaine, pour que chaque époque
+// pèse autant). `real` : corrélation réalisée des 60 séances précédentes, absente des relevés récents.
 export async function impliedCorrHistory(index, tenor = 30) {
   const base = IMPLIED_CORR_DATA[index];
   if (!base) return null;
-  const out = parse(base[tenor <= 45 ? 30 : 60]);
+  const out = parse(base[tenor <= 45 ? 30 : 60]), real = new Map(parse(base.real).map(p => [p.d, p.rho]));
+  for (const p of out) if (real.has(p.d)) p.real = real.get(p.d);
   if (tenor <= 45) {
-    for (const r of (await readHistory('RHO:' + index, out.at(-1).d)) || []) {
+    for (const r of (await readHistory('RHO:' + index, FIRST_RECORD)) || []) {
       if (Date.parse(r.d) - Date.parse(out.at(-1).d) >= WEEK_MS) out.push({ d: r.d, rho: r.iv });
     }
   }
@@ -139,13 +133,15 @@ export async function impliedCorrHistory(index, tenor = 30) {
 
 export const percentileOf = (v, list) => Math.round(list.filter(x => x <= v).length / list.length * 100);
 
-// Verdict du baromètre. La corrélation peut être chère ET se réaliser encore plus haut : sans prime
-// positive il n'y a rien à encaisser, quel que soit le percentile. Même signe que le Dashboard.
+// Phrase du baromètre. Le verdict vient de la PRIME (js/lib/premium.js) ; le percentile dit seulement si
+// la corrélation est chère. Elle peut l'être ET se réaliser encore plus haut : rien à encaisser.
 export function correlationVerdict({ percentile, prime }) {
-  if (prime <= 0) return { tone: 'neg', verdict: percentile >= 70
-    ? 'Corrélation chère, mais elle se réalise encore plus haut — pas de prime à encaisser'
-    : 'Pas de prime — la corrélation réalisée dépasse l’implicite' };
-  if (percentile >= 70) return { tone: 'pos', verdict: 'Corrélation chère et prime positive — contexte favorable à une dispersion' };
-  if (percentile >= 40) return { tone: 'warn', verdict: 'Corrélation dans sa norme, prime positive' };
-  return { tone: 'warn', verdict: 'Corrélation basse — peu de prime à vendre' };
+  const { key, tone } = globalThis.DXPremium.verdict(prime), high = percentile >= 70;
+  const verdict = key === 'defavorable'
+    ? high ? 'Corrélation chère, mais elle se réalise encore plus haut — pas de prime à encaisser' : 'Pas de prime — la corrélation réalisée dépasse l’implicite'
+    : key === 'neutre' ? 'Prime mince — trop peu pour payer les frais d’exécution'
+    : high ? 'Corrélation chère et prime positive — contexte favorable à une dispersion'
+    : percentile >= 40 ? 'Prime positive, corrélation dans sa norme'
+    : 'Prime positive, mais corrélation basse — elle a de la marge pour remonter';
+  return { tone, verdict };
 }

@@ -18,7 +18,7 @@ function strategyTickers() {
   return out;
 }
 
-const daysTo = d => Math.max(0, Math.round((new Date(d) - Date.now()) / 86400000));
+const daysTo = d => window.DXExpiry.dteTo(d);
 const fmtDate = d => new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
 const hourLbl = h => h === 'bmo' ? 'avant ouverture' : h === 'amc' ? 'après clôture' : (h || '');
 

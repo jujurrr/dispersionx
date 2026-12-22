@@ -1,80 +1,48 @@
-// Reprise (mark-to-market) d'une stratégie de dispersion à partir des données
-// RÉELLES différées (spot + IV ATM par jambe). Utilisé par :
-//   • POST /api/monitor/reprice        → reprise à la demande (bouton Snapshot)
-//   • GET  /api/monitor/snapshot-run   → cron quotidien qui append un snapshot
+// Reprise d'une stratégie de dispersion aux données RÉELLES différées. Utilisé par :
+//   • POST /api/monitor/reprice        → reprise à la demande (ouverture d'une position, Snapshot)
+//   • GET  /api/monitor/snapshot-run   → cron qui ajoute un relevé à chaque position ouverte
 //
-// Modèle : chaque jambe est un STRADDLE ATM. On ancre le P&L sur la prime
-// d'entrée réellement calculée à la construction (portfolio.idxPrem / c.premium)
-// et on lui applique la variation multiplicative RÉELLE du marché via la
-// relation de Brenner–Subrahmanyam (straddle ATM ≈ 0.8·S·σ·√T) :
+// Chaque jambe est un STRADDLE au strike d'entrée K, revalorisé en Black-Scholes. Le P&L part de la
+// prime d'entrée enregistrée et suit la valeur du straddle :
+//   P&L = sens · prime_entrée · (valeur_aujourd'hui / valeur_à_l'entrée − 1)     sens = −1 indice, +1 composants
+// Entrée et aujourd'hui comptent les jours de la même façon (js/lib/expiry.js) → P&L nul à l'ouverture.
 //
-//   prime_actuelle = prime_entrée · (S_now/S_0) · (σ_now/σ_0) · √(dte_now/dte_0)
-//   P&L_jambe      = sens · (prime_actuelle − prime_entrée)
-//     sens = −1 pour l'indice (short straddle), +1 pour les composants (long).
+// Passé l'échéance, la position est RÉGLÉE : chaque straddle vaut |S − K| à la clôture du jour
+// d'échéance, et le résultat ne bouge plus. Avant, elle restait « en direct » à un jour de l'échéance
+// pour toujours : son P&L suivait les cours des mois plus tard.
 //
-// C'est un P&L THÉORIQUE au mid, piloté par le spot et l'IV réels (différé
-// 15 min) — pas un carnet d'ordres. Honnête et cohérent avec la base d'entrée.
-//
-// Les composants européens (CAC/DAX) n'ont pas d'options US : leur jambe
-// retombe sur une reprise purement temporelle (√T) et est marquée non couverte.
+// Titre racheté et retiré de la cote : ses options sont réglées à son dernier cours, même avant l'échéance.
+// Jambe sans options accessibles (Europe) : cours réel, IV d'entrée supposée inchangée → `covered: false`.
 
-import { ivBundle } from './market-data.js';
+import '../../js/lib/market-hours.js';
+import '../../js/lib/expiry.js';
+import { ivBundle, fetchSeriesSmart, mapLimit } from './market-data.js';
 import { proxyEtf } from './proxy-scale.js';
 import { bsStraddle } from './bs.js';
 
-export const BRENNER = 0.7978845608;   // √(2/π) — coefficient straddle ATM
+const { clockOf, closeTime } = globalThis.DXExpiry;
+export const BRENNER = 0.7978845608;   // √(2/π) — coefficient du straddle ATM
 const CONTRACT = 100;                  // multiplicateur standard des options
+const LAST_SESSION = 0.25;             // jour d'échéance, avant la clôture : il ne reste que la séance
 
-// Grecs d'une jambe convertis en $ de position (sens dir, qté, multiplicateur).
-//   delta  : $ par +1 %      = Δ_action · S · 0.01 · 100 · qté
-//   gamma  : Δ(delta $/+1%)  par +1 % = Γ_action · S² · 1e-4 · 100 · qté
-//   vega   : $ par +1 pt IV  = vega_action · 0.01 · 100 · qté
-//   theta  : $ par jour      = theta_an/365 · 100 · qté
-function dollarGreeks(dir, qty, S, bs) {
-  if (!bs || !(S > 0)) return null;
-  const m = dir * qty * CONTRACT;
-  return {
-    delta: m * bs.delta * S * 0.01,
-    gamma: m * bs.gamma * S * S * 1e-4,
-    vega:  m * bs.vega * 0.01,
-    theta: m * bs.thetaYr / 365,
-  };
+// Straddle par action à `days` jours de l'échéance ; valeur intrinsèque une fois échu.
+function straddleAt(S, K, ivPct, days) {
+  if (!(S > 0 && K > 0)) return null;
+  if (!(days > 0)) return { value: Math.abs(S - K), delta: Math.sign(S - K), gamma: 0, vega: 0, thetaYr: 0 };
+  return bsStraddle(S, K, (ivPct || 0) / 100, days / 365);
 }
 
-// ── Fonctions pures (testables sans réseau) ────────────────────────────────
+// Grecs d'une jambe en $ de position (m = sens · contrats · 100) :
+//   delta $ par +1 % · gamma Δ(delta $) par +1 % · vega $ par +1 pt d'IV · theta $ par jour
+const dollarGreeks = (m, S, g) => ({
+  delta: m * g.delta * S * 0.01, gamma: m * g.gamma * S * S * 1e-4, vega: m * g.vega * 0.01, theta: m * g.thetaYr / 365,
+});
 
-// Facteur multiplicatif d'une prime de straddle ATM entre entrée et maintenant.
-// Retombe sur la seule décroissance temporelle (√T) si le marché n'est pas
-// disponible (covered=false) — jambe estimée, pas inventée.
-export function straddleFactor({ spotNow, spotEntry, ivNow, ivEntry, dteNow, dteEntry, covered }) {
-  const tf = Math.sqrt(Math.max(0, dteNow) / Math.max(1, dteEntry));
-  if (!covered) return tf;
-  const sf = spotEntry > 0 ? spotNow / spotEntry : 1;
-  const vf = ivEntry > 0 ? ivNow / ivEntry : 1;
-  return sf * vf * tf;
-}
-
-// IV d'entrée implicite d'une jambe indice quand elle n'a pas été stockée :
-// on l'extrait de la prime d'entrée via Brenner (σ = P / (0.8·S·√T·100·qty)).
+// IV d'entrée d'une jambe qui ne l'a pas stockée, tirée de sa prime (Brenner : P ≈ 0,8·S·σ·√T).
 export function impliedEntryIv(premEntry, spotEntry, dteEntryYears, qty) {
   const denom = BRENNER * spotEntry * Math.sqrt(Math.max(1e-6, dteEntryYears)) * CONTRACT * Math.max(1, qty);
   if (!(denom > 0) || !(premEntry > 0)) return null;
   return (premEntry / denom) * 100;   // en %
-}
-
-// DTE restant : priorité à la vraie date d'échéance, repli durée − jours écoulés.
-export function remainingDte(strategy, now = Date.now()) {
-  const dur = strategy.duration || 30;
-  if (strategy.expiry) {
-    const exp = Date.parse(strategy.expiry);
-    if (!isNaN(exp)) {
-      const today = new Date(now); today.setUTCHours(0, 0, 0, 0);
-      return Math.max(0, Math.round((exp - today.getTime()) / 86400000));
-    }
-  }
-  const built = strategy.builtAt ? Date.parse(strategy.builtAt) : NaN;
-  const days = isNaN(built) ? 0 : Math.max(0, Math.floor((now - built) / 86400000));
-  return Math.max(0, dur - days);
 }
 
 // Compaction de l'historique des snapshots — autorise une cadence intraday
@@ -103,191 +71,144 @@ export function compactSnapshots(snaps, now = Date.now(), todayCap = 40) {
   return out;
 }
 
-// Reprise d'une stratégie : indice (short) + composants (long), revalorisés en
-// Black-Scholes à STRIKE FIXE (K = spot ATM d'entrée). Le P&L reste ancré sur la
-// prime d'entrée stockée (× ratio de valeur BS), et les grecs nets $ (delta qui
-// dérive, gamma, vega, theta) viennent directement de BS. getMarket(symbol, dte)
-// → { spot, iv } | null (injecté pour les tests).
-export async function repriceStrategy(strategy, getMarket, now = Date.now()) {
-  const s = strategy || {};
-  const port = s.portfolio || {};
-  const dteNow = remainingDte(s, now);
-  const dteEntry = Math.max(1, s.duration || 30);
-  const Te = dteEntry / 365, Tn = Math.max(1, dteNow) / 365;
+// Dernière clôture connue à la date `d` d'une série croissante [{ d, c }], ou null.
+function closeOn(series, d) {
+  let c = null;
+  for (const p of series) { if (p.d > d) break; c = p.c; }
+  return c;
+}
 
-  const legs = [];
-  const accE = { delta: 0, gamma: 0, vega: 0, theta: 0 };   // grecs $ nets à l'entrée
-  const accC = { delta: 0, gamma: 0, vega: 0, theta: 0 };   // grecs $ nets actuels
+function priceLeg(leg, quote, series, { start, today, expiry, total, days, expired }) {
+  const K = leg.K, ivE = leg.iv > 0 ? leg.iv : impliedEntryIv(leg.prem, K, total / 365, leg.qty);
+  // Le strike est le cours enregistré à l'entrée. S'il ne correspond pas au marché de ce jour-là (titre
+  // européen converti en dollars, titre divisé depuis, ancien prix de repli à 100 $), on suit le titre
+  // en POURCENTAGE : le P&L reste cohérent avec le strike et la prime enregistrés.
+  const entryClose = start ? closeOn(series, start) : null;
+  const rescaled = !leg.fx && entryClose > 0 && Math.abs(K / entryClose - 1) > 0.15;
+  const scale = leg.fx || (rescaled ? K / entryClose : 1), last = series.length ? series[series.length - 1] : null;
+  const priceOn = (d) => (closeOn(series, d) ?? K / scale) * scale;
 
-  function processLeg({ symbol, role, side, qty, spotEntry, ivEntry, premEntry, mk }) {
-    const covered = !!(mk && mk.spot > 0 && mk.iv > 0 && ivEntry > 0 && spotEntry > 0);
-    const dir = side === 'short' ? -1 : 1;                  // sens (P&L et grecs)
-    const K = spotEntry;                                    // strike = spot ATM à l'entrée
-    const bsE = bsStraddle(spotEntry, K, (ivEntry || 0) / 100, Te);
-    const bsN = covered ? bsStraddle(mk.spot, K, mk.iv / 100, Tn) : null;
-    // Facteur = ratio de valeur BS (strike fixe) ; repli temporel si non couvert.
-    const factor = (covered && bsE && bsE.value > 0 && bsN) ? bsN.value / bsE.value
-      : Math.sqrt(Math.max(0, dteNow) / Math.max(1, dteEntry));
-    const premNow = (premEntry || 0) * factor;
-    const pnl = dir * (premNow - (premEntry || 0));
-    // Accumule les grecs $ (entrée BS ; actuel BS courant, ou entrée time-decay si non couvert).
-    const gE = dollarGreeks(dir, qty, spotEntry, bsE);
-    if (gE) { accE.delta += gE.delta; accE.gamma += gE.gamma; accE.vega += gE.vega; accE.theta += gE.theta; }
-    const bsCur = covered ? bsN : bsStraddle(spotEntry, K, (ivEntry || 0) / 100, Tn);
-    const gC = dollarGreeks(dir, qty, covered ? mk.spot : spotEntry, bsCur);
-    if (gC) { accC.delta += gC.delta; accC.gamma += gC.gamma; accC.vega += gC.vega; accC.theta += gC.theta; }
-    const spotNow = covered ? mk.spot : spotEntry;
-    legs.push({
-      symbol, role, side, qty,
-      entry_prem: round2(premEntry), current_prem: round2(premNow), pnl: round2(pnl),
-      entry_iv: ivEntry != null ? round1(ivEntry) : null,
-      current_iv: mk ? round1(mk.iv) : null,
-      iv_change: (mk && ivEntry) ? round1(mk.iv - ivEntry) : null,
-      spot_change_pct: (mk && spotEntry) ? round1((mk.spot / spotEntry - 1) * 100) : null,
-      spot_now: spotNow, spot_entry: spotEntry,
-      bs_delta: (bsCur || bsE) ? (bsCur || bsE).delta : 0,   // delta straddle par action (courant)
-      d_entry: gE ? gE.delta : 0, d_cur: gC ? gC.delta : 0,  // delta $ /+1 % de la jambe (entrée / actuel)
-      covered,
-    });
-  }
+  // Plus aucune clôture depuis dix jours : le titre a quitté la cote. Lors d'un rachat en numéraire, son dernier
+  // cours est à quelques cents de l'offre.
+  const delisted = last && (Date.parse(today) - Date.parse(last.d)) / 86400000 > 10 ? last.d : null, settled = expired || !!delisted;
 
-  // ── Jambe indice (short straddle) — sous-jacent = ETF proxy, même base qu'à l'entrée. ──
-  {
-    const idxSym = s.index || 'SPX';
-    let ivEntry = port.idxIV || s.indexIV || null;
-    if (!ivEntry) ivEntry = impliedEntryIv(port.idxPrem || 0, s.indexPrice || 0, Te, s.nIndex || 1);
-    let mk = null;
-    if (getMarket) {
-      const raw = await getMarket(s.indexEtf || proxyEtf(idxSym) || idxSym, dteNow);
-      if (raw && raw.spot > 0 && raw.iv > 0) mk = { spot: raw.spot, iv: raw.iv };
-    }
-    processLeg({ symbol: idxSym, role: 'index', side: 'short', qty: s.nIndex || 1, spotEntry: s.indexPrice || 0, ivEntry, premEntry: port.idxPrem || 0, mk });
-  }
-
-  // ── Jambes composants (long straddles). ──
-  for (const c of (s.components || [])) {
-    let mk = null;
-    if (getMarket) {
-      const raw = await getMarket(String(c.ticker).toUpperCase(), dteNow);
-      if (raw && raw.spot > 0 && raw.iv > 0) mk = { spot: raw.spot, iv: raw.iv };
-    }
-    processLeg({ symbol: c.ticker, role: 'component', side: 'long', qty: c.nContracts || 1, spotEntry: c.price || 0, ivEntry: c.iv || null, premEntry: c.premium || 0, mk });
-  }
-
-  const straddle_pnl = round2(legs.reduce((a, l) => a + (l.pnl || 0), 0));
-  const priced = legs.filter(l => l.covered).length;
-
-  // ── Jambes de couverture Δ : P&L + delta $ (entrée & actuel). ──
-  let hedge_pnl = 0, hedgeDeltaE = 0, hedgeDeltaC = 0;
-  if (s.deltaHedge === 'legs') {
-    for (const c of (s.components || [])) {
-      if (!c.hedgeShares) continue;
-      const leg = legs.find(l => l.symbol === c.ticker);
-      const sE = c.price || 0, sN = leg ? leg.spot_now : sE;
-      hedgeDeltaE += c.hedgeShares * sE * 0.01;
-      hedgeDeltaC += c.hedgeShares * sN * 0.01;
-      if (leg && leg.covered) hedge_pnl += c.hedgeShares * (sN - sE);
-    }
-  } else if (s.deltaHedge === 'index' && s.hedgeUnits) {
-    const idxLeg = legs.find(l => l.role === 'index');
-    const sE = s.indexPrice || 0, sN = idxLeg ? idxLeg.spot_now : sE;
-    hedgeDeltaE += s.hedgeUnits * sE * 0.01 * CONTRACT;
-    hedgeDeltaC += s.hedgeUnits * sN * 0.01 * CONTRACT;
-    if (idxLeg && idxLeg.covered) hedge_pnl += s.hedgeUnits * (sN - sE) * CONTRACT;
-  }
-  hedge_pnl = round2(hedge_pnl);
-
-  // ── P&L de couverture DYNAMIQUE (estimé) ────────────────────────────────────
-  // `hedge_pnl` ci-dessus = couverture d'ENTRÉE figée. Une dispersion straddle/
-  // straddle part quasi delta-neutre → couverture d'entrée minuscule → P&L
-  // minuscule, alors que l'utilisateur qui SUIT les rééquilibrages recommandés
-  // détient une couverture bien plus grosse (le delta dérive avec le gamma).
-  // On estime le P&L d'une couverture RÉÉQUILIBRÉE À NEUTRE par intégration
-  // trapézoïdale entre l'entrée et maintenant : H(t) = −Δ_straddle(t)/(0.01·S)
-  // actions neutralisantes, P&L = ∫ H dS ≈ ½(H_e + H_c)(S_now − S_e). C'est une
-  // ESTIMATION (dépend des vrais fills) mais bornée [statique, actuel] et bien
-  // plus juste que le statique seul — cf. le cas réel NDX (5 → 301 actions).
-  let hedge_pnl_dyn = hedge_pnl;
-  if (s.deltaHedge === 'index') {
-    const il = legs.find(l => l.role === 'index');
-    if (il && il.covered) {
-      const sE = s.indexPrice || il.spot_entry || 0, sN = il.spot_now || sE;
-      const He = sE > 0 ? -accE.delta / (0.01 * sE) : 0;
-      const Hc = sN > 0 ? -accC.delta / (0.01 * sN) : 0;
-      hedge_pnl_dyn = 0.5 * (He + Hc) * (sN - sE);
-    }
-  } else if (s.deltaHedge === 'legs') {
-    let acc = 0;
-    for (const l of legs) {
-      if (!l.covered) continue;
-      const sE = l.spot_entry || 0, sN = l.spot_now || sE;
-      const He = sE > 0 ? -(l.d_entry || 0) / (0.01 * sE) : 0;
-      const Hc = sN > 0 ? -(l.d_cur || 0) / (0.01 * sN) : 0;
-      acc += 0.5 * (He + Hc) * (sN - sE);
-    }
-    hedge_pnl_dyn = acc;
-  }
-  hedge_pnl_dyn = round2(hedge_pnl_dyn);
-  const total_pnl = round2(straddle_pnl + hedge_pnl);
-  const total_pnl_dyn = round2(straddle_pnl + hedge_pnl_dyn);
-
-  const g = v => (v == null || !isFinite(v)) ? null : Math.round(v);
-  const hedged = !!(s.deltaHedge && s.deltaHedge !== 'none');
-  const deltaCur = accC.delta + hedgeDeltaC;   // delta $ net actuel (par +1 %), couverture incluse
-
-  // ── Rééquilibrage pour redevenir delta-DOLLAR neutre (chiffres réels) ──
-  // Mode indice : neutralise le delta net agrégé avec l'ETF proxy.
-  // Mode composants : ajustement par jambe = −(delta straddle en actions + couverture déjà en place).
-  // shares = −Δ$/(0.01·spot) : le spot se simplifie → un vrai nombre d'actions.
-  const idxLeg0 = legs.find(l => l.role === 'index');
-  const etf = s.indexEtf || proxyEtf(s.index || 'SPX') || (s.index || 'SPX');
-  const etfSpotNow = idxLeg0 ? idxLeg0.spot_now : (s.indexPrice || 0);
-  const mode = s.deltaHedge === 'legs' ? 'legs' : 'index';
-  let rebalance = null;
-  if (mode === 'legs') {
-    const rl = [];
-    if (idxLeg0 && idxLeg0.covered) {
-      // jambe indice short + couverture future existante (hedgeUnits ≈ ×100 actions ETF)
-      rl.push({ symbol: etf, side: 'index', shares: g(100 * ((s.nIndex || 1) * idxLeg0.bs_delta - (s.hedgeUnits || 0))) });
-    }
-    for (const c of (s.components || [])) {
-      const leg = legs.find(l => l.symbol === c.ticker);
-      if (leg && leg.covered) rl.push({ symbol: c.ticker, side: 'component', shares: g(-((c.nContracts || 1) * 100 * leg.bs_delta + (c.hedgeShares || 0))) });
-    }
-    rebalance = { mode, net_delta: g(deltaCur), legs: rl };
-  } else {
-    const shares = etfSpotNow > 0 ? g(-deltaCur / (0.01 * etfSpotNow)) : null;
-    rebalance = { mode, net_delta: g(deltaCur), symbol: etf, spot: round2(etfSpotNow), shares };
-  }
-
+  let S = null;
+  if (expired && last && last.d >= expiry) S = closeOn(series, expiry) * scale;
+  else if (delisted) S = last.c * scale;
+  else if (!expired) S = quote ? quote.spot * scale : last ? last.c * scale : K;   // échue sans clôture ce jour-là → pas de règlement
+  const iv = quote ? quote.iv : ivE, m = leg.dir * leg.qty * CONTRACT;
+  const gE = straddleAt(K, K, ivE, total), gN = straddleAt(S, K, iv, settled ? 0 : days);
+  const prem = leg.prem > 0 ? leg.prem : gE ? gE.value * CONTRACT * leg.qty : null;
+  const cur = !gN || prem == null ? null : settled ? gN.value * CONTRACT * leg.qty : gE && gE.value > 0 ? prem * gN.value / gE.value : null;
   return {
-    asof: new Date(now).toISOString(),
-    dte: dteNow,
-    total_pnl, straddle_pnl, hedge_pnl,
-    hedge_pnl_dyn, total_pnl_dyn,   // couverture rééquilibrée à neutre (estimée)
-    net_vega: g(accC.vega), net_theta: g(accC.theta),   // rétro-compat snapshots
-    greeks: {
-      entry:   { vega: g(accE.vega), theta: g(accE.theta), gamma: g(accE.gamma) },
-      current: { vega: g(accC.vega), theta: g(accC.theta), gamma: g(accC.gamma) },
-    },
-    // Delta $ net (par +1 %) INCLUANT la couverture → dérive réellement avec le spot.
-    delta_dollar: { entry: g(accE.delta + hedgeDeltaE), current: g(deltaCur), hedged },
-    rebalance,
-    coverage: { priced, total: legs.length },
-    legs,
+    ...leg, prem, cur, S, ivE, iv, gE, gN, m, rescaled, delisted, series, priceOn,
+    pnl: cur == null ? null : leg.dir * (cur - prem),
+    covered: settled ? S != null : !!quote && ivE > 0 && K > 0,
   };
 }
 
-// Implémentation réseau par défaut : IV/spot ATM réels (cache partagé 15 min).
-// Retourne { spot, iv } | null. Une donnée resservie pendant une panne de la source
-// (`stale`) est refusée : un P&L « au marché » ne doit pas reposer sur le cours d'hier.
-export async function liveMarket(symbol, dte) {
-  try {
-    const b = await ivBundle(symbol, dte);
-    if (b && !b.stale && b.spot > 0 && b.iv > 0) return { spot: b.spot, iv: b.iv };
-  } catch { /* indisponible → jambe non couverte */ }
-  return null;
+/* P&L d'une couverture remise à neutre CHAQUE SOIR, rejouée aux vraies clôtures depuis l'entrée. Une
+   dispersion part presque neutre, puis son delta dérive : la couverture d'entrée, seule, est
+   dérisoire. L'ancienne estimation reliait l'entrée à aujourd'hui par une droite et ignorait donc le
+   chemin suivi. Reste une ESTIMATION : elle dépend de l'IV (interpolée entre l'entrée et
+   aujourd'hui) et de vos exécutions. null si les clôtures manquent. */
+function replayHedge(legs, mode, { start, today, expiry, total, expired }) {
+  const day = (d) => Date.parse(d) / 86400000, elapsed = Math.max(1, day(expired ? expiry : today) - day(start));
+  const exposure = (l, S, d) => {             // delta de la jambe, en $ de sous-jacent
+    if (d != null && l.delisted && d >= l.delisted) return 0;   // options déjà réglées
+    const T = d == null ? total : day(expiry) - day(d), f = d == null ? 0 : Math.min(1, (day(d) - day(start)) / elapsed);
+    const g = straddleAt(S, l.K, l.ivE + ((l.iv > 0 ? l.iv : l.ivE) - l.ivE) * f, T);
+    return g ? l.m * g.delta * S : 0;
+  };
+  if (!start) return null;
+  let pnl = 0;
+  for (const [h, covers] of mode === 'legs' ? legs.map(l => [l, [l]]) : [[legs[0], legs]]) {
+    if (!h.series.length || !(h.S > 0)) return null;
+    const dates = h.series.map(p => p.d).filter(d => d >= start && d <= (expired ? expiry : today));
+    let S = h.K, H = -covers.reduce((a, l) => a + exposure(l, l.K, null), 0) / S;
+    for (const d of dates) {
+      const next = h.priceOn(d);
+      pnl += H * (next - S);
+      S = next; H = -covers.reduce((a, l) => a + exposure(l, l.priceOn(d), d), 0) / S;
+    }
+    pnl += H * (h.S - S);
+  }
+  return pnl;
 }
 
+/* market : { quote(symbole, jours) → { spot, iv } | null, closes(symbole, nb) → [{ d, c }] | null }
+   (injecté pour les tests ; `liveMarket` en production). */
+export async function repriceStrategy(strategy, market, now = Date.now()) {
+  const s = strategy || {}, port = s.portfolio || {}, mode = s.deltaHedge || 'none', idxSym = s.index || 'SPX';
+  const cal = clockOf(s, now), { expiry, left, expired } = cal;
+  cal.days = expired ? 0 : Math.max(left, LAST_SESSION);
+  const etf = s.indexEtf || proxyEtf(idxSym);   // même base de prix qu'à l'entrée
+  const defs = [
+    { symbol: idxSym, source: etf, role: 'index', side: 'short', dir: -1, qty: s.nIndex || 1, K: s.indexPrice || 0, iv: port.idxIV || s.indexIV, prem: port.idxPrem,
+      hedgeShares: mode === 'none' ? 0 : (s.hedgeUnits || 0) * CONTRACT },   // couverture de l'indice : dans les DEUX modes
+    ...(s.components || []).map(c => ({ symbol: c.ticker, source: String(c.ticker).toUpperCase(), role: 'component', side: 'long', dir: 1, qty: c.nContracts || 1, K: c.price || 0, iv: c.iv, prem: c.premium,
+      hedgeShares: mode === 'legs' ? c.hedgeShares || 0 : 0, fx: c.priceLocal > 0 ? c.price / c.priceLocal : null })),
+  ];
+  const bars = Math.max(260, Math.ceil(cal.age * 0.72) + 15);
+  const legs = await mapLimit(defs, 5, async (d) => {
+    const [quote, series] = await Promise.all([expired ? null : market.quote(d.source, Math.max(1, left)), market.closes(d.source, bars)]);
+    return priceLeg(d, quote && quote.spot > 0 && quote.iv > 0 ? quote : null, series || [], cal);
+  });
+
+  const add = (key, S, g) => legs.reduce((a, l) => { const x = l[g] ? dollarGreeks(l.m, l[S], l[g]) : null; return a + (x ? x[key] : 0); }, 0);
+  const entry = (k) => add(k, 'K', 'gE'), current = (k) => add(k, 'S', 'gN');
+  const priced = legs.filter(l => l.covered).length, complete = legs.every(l => l.pnl != null);
+  const known = complete || !expired;   // un règlement partiel n'est pas un résultat
+  const straddle_pnl = known ? legs.reduce((a, l) => a + (l.pnl || 0), 0) : null;
+  const hedge_pnl = known ? legs.reduce((a, l) => a + (l.hedgeShares && l.S > 0 ? l.hedgeShares * (l.S - l.K) : 0), 0) : null;
+  const hedge_pnl_dyn = mode === 'none' ? hedge_pnl : known ? replayHedge(legs, mode, cal) : null;
+  const hedgeDelta = (S) => legs.reduce((a, l) => a + l.hedgeShares * (l[S] || 0) * 0.01, 0);
+  const deltaNow = current('delta') + hedgeDelta('S');
+
+  // Ordres pour redevenir neutre en delta-dollars : actions = −Δ$ / (1 % du cours), couverture d'entrée incluse.
+  let rebalance = null;
+  if (!expired) {
+    const own = (l) => ({ symbol: l.role === 'index' ? etf : l.symbol, side: l.role, shares: whole(-(l.m * l.gN.delta + l.hedgeShares)) });
+    rebalance = mode === 'legs'
+      ? { mode, net_delta: whole(deltaNow), legs: legs.filter(l => l.covered).map(own) }
+      : { mode: 'index', net_delta: whole(deltaNow), symbol: etf, spot: round2(legs[0].S), shares: legs[0].S > 0 ? whole(-deltaNow / (0.01 * legs[0].S)) : null };
+  }
+
+  return {
+    asof: new Date(expired ? closeTime(expiry) : now).toISOString(),
+    expiry, dte: left, expired,
+    // Définitif le lendemain de l'échéance : le soir même, la clôture officielle peut encore bouger.
+    final: expired && complete && now - closeTime(expiry) > 12 * 3600000,
+    straddle_pnl: round2(straddle_pnl), hedge_pnl: round2(hedge_pnl), total_pnl: known ? round2(straddle_pnl + hedge_pnl) : null,
+    hedge_pnl_dyn: round2(hedge_pnl_dyn), total_pnl_dyn: hedge_pnl_dyn == null ? null : round2(straddle_pnl + hedge_pnl_dyn),   // couverture remise à neutre chaque soir (estimée)
+    net_vega: whole(current('vega')), net_theta: whole(current('theta')),
+    greeks: {
+      entry: { vega: whole(entry('vega')), theta: whole(entry('theta')), gamma: whole(entry('gamma')) },
+      current: { vega: whole(current('vega')), theta: whole(current('theta')), gamma: whole(current('gamma')) },
+    },
+    // Delta $ net (par +1 %), couverture d'entrée incluse → dérive avec le marché.
+    delta_dollar: { entry: whole(entry('delta') + hedgeDelta('K')), current: expired ? 0 : whole(deltaNow), hedged: mode !== 'none' },
+    rebalance,
+    coverage: { priced, total: legs.length },
+    legs: legs.map(l => ({
+      symbol: l.symbol, role: l.role, side: l.side, qty: l.qty, covered: l.covered, rescaled: l.rescaled, delisted: l.delisted,
+      entry_prem: round2(l.prem), current_prem: round2(l.cur), pnl: round2(l.pnl),
+      entry_iv: round1(l.ivE), current_iv: l.covered && !expired ? round1(l.iv) : null,
+      spot_entry: l.K, spot_now: round2(l.S), spot_change_pct: l.S > 0 && l.K > 0 ? round1((l.S / l.K - 1) * 100) : null,
+    })),
+  };
+}
+
+// Marché réel : cours et IV des options (cache partagé 15 min) et clôtures datées. Une donnée resservie
+// pendant une panne (`stale`) est refusée : un P&L « au marché » ne repose pas sur le cours d'hier.
+export const liveMarket = {
+  async quote(symbol, dte) {
+    const b = await ivBundle(symbol, dte).catch(() => null);
+    return b && !b.stale ? { spot: b.spot, iv: b.iv } : null;
+  },
+  closes: (symbol, bars) => fetchSeriesSmart(symbol, bars).catch(() => null),
+};
+
 function round1(x) { return x == null || !isFinite(x) ? null : Math.round(x * 10) / 10; }
-function round2(x) { return x == null || !isFinite(x) ? null : Math.round(x * 100) / 100; }
+function round2(x) { return x == null || !isFinite(x) ? null : Math.round(x * 100) / 100 + 0; }   // « + 0 » : jamais de −0
+function whole(x) { return x == null || !isFinite(x) ? null : Math.round(x) || 0; }

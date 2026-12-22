@@ -126,6 +126,7 @@ function IndexDetail({ symbol, onNav, onScore, duration, onDuration, mode }) {
                   <span key={i} style={{ font: '600 10px/1 var(--font-sans)', textTransform: 'uppercase', letterSpacing: '0.05em', padding: '4px 8px', borderRadius: 'var(--radius-pill)', background: i === 4 ? 'var(--pos-soft)' : 'var(--bg-elevated)', border: `1px solid ${i === 4 ? 'var(--pos)' : 'var(--border)'}`, color: i === 4 ? 'var(--pos-bright)' : 'var(--text-muted)' }}>{tag}</span>
                 ))}
               </div>
+              {index.asof && <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 6 }}>Composition et poids au {window.DXExpiry.fmtExpiry(index.asof)}</div>}
             </div>
           </div>
           <div style={{ textAlign: 'right' }}>

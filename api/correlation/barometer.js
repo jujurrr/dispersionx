@@ -6,10 +6,10 @@
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
-import { fetchSeriesSmart } from '../_lib/market-data.js';
+import { fetchSeriesSmart, mapLimit } from '../_lib/market-data.js';
 import { kvCacheGet, kvCacheSet } from '../_lib/iv-cache.js';
 import { returnsGrid, averagePairCorrelation } from '../_lib/dispersion-math.js';
-import { indexAnchor, impliedCorrHistory, realizedBasket, REALIZED_WINDOW, percentileOf, correlationVerdict, mapLimit } from '../_lib/implied-corr.js';
+import { indexAnchor, impliedCorrHistory, realizedBasket, REALIZED_WINDOW, percentileOf, correlationVerdict } from '../_lib/implied-corr.js';
 
 const r3 = x => Number(x.toFixed(3)), pts = x => Number((x * 100).toFixed(1));
 
@@ -24,10 +24,12 @@ export default async (req) => {
   const cached = await kvCacheGet('BARO:' + index, 15 * 60000);
   if (cached) return Response.json({ ...cached, cached: true });
 
-  const names = realizedBasket(index);
+  // Cours nécessaires : la fenêtre du jour, et celles des relevés récents dont la réalisée n'est pas en base.
+  const names = realizedBasket(index), recent = hist.find(h => h.real == null);
+  const bars = Math.min(1300, REALIZED_WINDOW + 70 + (recent ? Math.ceil((Date.now() - Date.parse(recent.d)) / 86400000 * 0.7) : 0));
   const [anchor, series] = await Promise.all([
     indexAnchor(index).catch(() => null),
-    mapLimit(names, 10, t => fetchSeriesSmart(t, 1300).catch(() => null)),
+    mapLimit(names, 10, t => fetchSeriesSmart(t, bars).catch(() => null)),
   ]);
   const ok = series.filter(Boolean);
   if (anchor?.rho_impl == null) return Response.json({ error: 'no_implied' }, { status: 502 });
@@ -43,7 +45,7 @@ export default async (req) => {
   let t = 0;
   for (const h of hist) {
     while (t < last && grid.dates[t + 1] <= h.d) t++;
-    const r = grid.dates[t] <= h.d ? realAt(t) : null;
+    const r = h.real ?? (grid.dates[t] <= h.d ? realAt(t) : null);
     if (r != null) points.push({ date: h.d, impl: h.rho, real: r3(r) });
   }
   const impl = anchor.rho_impl, prime = pts(r3(impl) - r3(real));   // différence des deux chiffres AFFICHÉS

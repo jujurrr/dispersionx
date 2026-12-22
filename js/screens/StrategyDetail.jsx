@@ -83,7 +83,7 @@ function StrategyDetail({ listId, onNav, lists, addToast, pro, mode }) {
   const sizingLabel = SIZING_LABEL[sizingKey] || sizingKey;
   const neutralised = SIZING_GREEK[sizingKey];
   const idxLabel    = (s.indexEtf && s.indexEtf !== s.index) ? `${s.indexEtf} (${s.index})` : (s.index || '—');
-  const expiryTxt   = s.expiry && window.DXExpiry ? window.DXExpiry.fmtExpiry(s.expiry) : `${s.duration || 30} jours`;
+  const expiryTxt   = window.DXExpiry.fmtExpiry(m.expiry);
   const builtTxt    = s.builtAt ? new Date(s.builtAt).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : '—';
 
   function saveName() {
@@ -153,14 +153,14 @@ function StrategyDetail({ listId, onNav, lists, addToast, pro, mode }) {
   // stratégie (phrase → chiffres → composition → structure), on agit ensuite.
   const actionBar = (
     <div style={{ ...card, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-      {isProUser
+      {m.expired ? null : isProUser
         ? <button onClick={follow} disabled={committing} style={{ ...btnPrimary, opacity: committing ? 0.6 : 1, cursor: committing ? 'not-allowed' : 'pointer' }}>
             {committing ? '⏳ Création…' : '▶ Suivre cette position'}
           </button>
         : lockedBtn('Suivre cette position', "Le suivi de position est réservé à l'offre Pro")}
-      <button onClick={() => onNav('risk', { listId: s.listId })} style={btnAccent}>Risk Lab →</button>
-      <button onClick={() => onNav('construction', { listId: s.listId })} style={btnGhost}>Ajuster la construction</button>
-      {isProUser
+      {!m.expired && <button onClick={() => onNav('risk', { listId: s.listId })} style={btnAccent}>Risk Lab →</button>}
+      <button onClick={() => onNav('construction', { listId: s.listId })} style={m.expired ? btnPrimary : btnGhost}>{m.expired ? 'Reconstruire sur une échéance à venir' : 'Ajuster la construction'}</button>
+      {m.expired ? null : isProUser
         ? <button onClick={() => setIbkrOpen(true)} title="CSV importable dans le Risk Navigator de TWS (What-If)" style={btnGhost}>⇪ Exporter IBKR</button>
         : lockedBtn('Exporter IBKR', "Export IBKR réservé à l'offre Pro")}
       {/* Symétrique de l'export : relire ses vraies exécutions. Ouvert à tous —
@@ -222,7 +222,7 @@ function StrategyDetail({ listId, onNav, lists, addToast, pro, mode }) {
         <p style={{ font: 'var(--type-body)', color: 'var(--text-soft)', margin: 0, lineHeight: 1.6 }}>
           Vous <strong style={{ color: 'var(--neg-bright)' }}>vendez {s.nIndex || 1} straddle{(s.nIndex || 1) > 1 ? 's' : ''} sur {s.index}</strong> et
           {' '}<strong style={{ color: 'var(--pos-bright)' }}>achetez {totalLots} straddle{totalLots > 1 ? 's' : ''} répartis sur {comps.length} composant{comps.length > 1 ? 's' : ''}</strong>,
-          {' '}échéance <strong style={{ color: 'var(--text)' }}>{expiryTxt}</strong> ({m.dte} jours restants).
+          {' '}échéance <strong style={{ color: 'var(--text)' }}>{expiryTxt}</strong> ({m.expired ? 'expirée' : `${m.dte} jours restants`}).
           {' '}La structure <strong style={{ color: 'var(--accent-hover)' }}>{sizingLabel.toLowerCase()}</strong>
           {neutralised ? <> neutralise le <strong style={{ color: 'var(--text-soft)' }}>{neutralised}</strong> : vous pariez sur la <strong style={{ color: 'var(--text)' }}>dispersion</strong>, pas sur le sens du marché.</> : <> répartit les lots uniformément.</>}
           {' '}{m.netPremium >= 0
@@ -248,12 +248,13 @@ function StrategyDetail({ listId, onNav, lists, addToast, pro, mode }) {
           hint="Valeur temps perdue (ou gagnée) chaque jour qui passe." />
         <MetricCard label="Delta net" value={fmtS(m.netDelta) + ' ' + dxSym() + '/1%'} accent={Math.abs(m.netDelta) < 50 ? 'var(--pos)' : 'var(--warn)'}
           hint={s.deltaHedge && s.deltaHedge !== 'none' ? 'Couvert : exposition directionnelle neutralisée.' : 'Résidu NON couvert : la position bouge avec le marché.'} />
-        <MetricCard label="DTE restant" value={String(m.dte)} unit="j" accent={m.dte < 12 ? 'var(--neg)' : 'var(--info)'}
+        <MetricCard label="DTE restant" value={m.expired ? 'Expirée' : String(m.dte)} unit={m.expired ? '' : 'j'} accent={m.expired ? 'var(--text-dim)' : m.dte < 12 ? 'var(--neg)' : 'var(--info)'}
           hint="Sous ~7-12 jours, le theta s'accélère fortement." />
-        <MetricCard label="Risque" value={statusRisk[m.status] || 'faible'} accent={'var(--' + (statusTone[m.status] || 'pos') + ')'}
+        <MetricCard label="Risque" value={m.expired ? '—' : statusRisk[m.status] || 'faible'} accent={'var(--' + (statusTone[m.status] || 'pos') + ')'}
           hint="Déduit du vega, du theta et de l'échéance restante." />
       </div>
 
+      {m.expired && <WarningPanel tone="info" title={`Expirée le ${expiryTxt}`}>Les options de cette stratégie n'existent plus : ses grecs sont nuls. Pour la rejouer, reconstruisez-la sur une échéance à venir.</WarningPanel>}
       {m.alert && <WarningPanel tone={m.status === 'risque' ? 'neg' : 'warn'} title="À surveiller">{m.alert} — réévaluez dans le Risk Lab, ou ajustez le dimensionnement.</WarningPanel>}
 
       {/* ── Composition : la jambe indice puis chaque composant ── */}
@@ -353,7 +354,7 @@ function StrategyDetail({ listId, onNav, lists, addToast, pro, mode }) {
           <Row k="Pondération" v={WEIGHT_LABEL[s.weightBasis] || s.weightBasis || '—'} />
           <Row k="Jambe indice" v={`${s.nIndex || 1} straddle${(s.nIndex || 1) > 1 ? 's' : ''} vendu${(s.nIndex || 1) > 1 ? 's' : ''}`} hint={idxLabel} />
           <Row k="Composants" v={`${comps.length} · ${totalLots} lots achetés`} />
-          <Row k="Échéance" v={expiryTxt} hint={`${m.dte} DTE restant · ${s.duration || 30} j à la construction`} last />
+          <Row k="Échéance" v={expiryTxt} hint={`${m.expired ? 'expirée' : m.dte + ' DTE restant'} · ${m.total} j à la construction`} last />
         </div>
 
         <div style={card}>

@@ -18,9 +18,9 @@
   };
 
   /* strategy : stratégie enregistrée ou null · model : modèle du Risk Lab (DXRisk.loadModel) ou null
-     earnings : { events:[{symbol,date}], failed:[…] } ou null · dte : jours restants
+     earnings : { events:[{symbol,date}], failed:[…] } ou null · dte : jours restants · expired : échue
      engine : DXRiskEngine · spreads : DXCostComp · money : formateur de montants */
-  function buildChecklist({ strategy, model, earnings, dte, engine, spreads, money }) {
+  function buildChecklist({ strategy, model, earnings, dte, expired, engine, spreads, money }) {
     const data = [], construction = [], risk = [];
     const add = (list, status, label, detail) => list.push({ status, label, detail });
     const done = (extra) => {
@@ -30,6 +30,10 @@
 
     if (!strategy || !(strategy.components || []).length) {
       add(construction, 'fail', 'Aucune stratégie construite pour cette liste', 'Dimensionnez-la dans Construction : il n’y a rien à contrôler avant cela.');
+      return done();
+    }
+    if (expired) {
+      add(construction, 'fail', 'Échéance dépassée', 'Les options de cette stratégie ont expiré : reconstruisez-la sur une échéance à venir.');
       return done();
     }
     const tickers = strategy.components.map(c => c.ticker);
@@ -54,7 +58,7 @@
     else if (!before.length) add(data, 'ok', 'Aucun résultat d’entreprise avant l’échéance', '');
 
     // ── Construction ──
-    if (dte != null && dte <= 0) add(construction, 'fail', 'Échéance dépassée', 'Reconstruisez la stratégie sur une échéance à venir.');
+    if (dte === 0) add(construction, 'fail', 'Échéance aujourd’hui', 'Il ne reste que la séance en cours : reconstruisez la stratégie sur une échéance à venir.');
     else if (dte != null && dte <= 7) add(construction, 'warn', 'Échéance très proche', `${dte} jour${dte > 1 ? 's' : ''} restant${dte > 1 ? 's' : ''} : le gamma et la perte de valeur temps dominent.`);
     else add(construction, 'ok', 'Stratégie construite et enregistrée', `${strategy.nIndex || 1} contrat(s) ${strategy.indexEtf || strategy.index} vendu(s), ${tickers.length} composants achetés${dte != null ? `, ${dte} jours restants` : ''}.`);
 
@@ -66,9 +70,9 @@
       net / ref <= 0.1 ? 'La structure est neutralisée, comme prévu.' : 'Au-delà de 10 %, la position parie aussi sur ce grec. Construction propose une taille qui l’annule mieux.');
 
     if (model && model.rhoImpl != null && model.rhoReal != null) {
-      const prime = (model.rhoImpl - model.rhoReal) * 100;
-      add(construction, prime > 0 ? 'ok' : 'warn', `Prime de corrélation du panier ${prime > 0 ? 'positive' : 'négative'} : ${prime > 0 ? '+' : '−'}${Math.abs(prime).toFixed(1)} pts`,
-        `L’indice price ${model.rhoImpl.toFixed(2)}, vos titres ont réalisé ${model.rhoReal.toFixed(2)} entre eux sur 60 séances${prime > 0 ? '' : ' : ils se dispersent moins que prévu'}.`);
+      const prime = (model.rhoImpl - model.rhoReal) * 100, v = g.DXPremium.verdict(prime).key;
+      add(construction, v === 'favorable' ? 'ok' : 'warn', `Prime de corrélation du panier ${prime > 0 ? 'positive' : 'négative'} : ${prime > 0 ? '+' : '−'}${Math.abs(prime).toFixed(1)} pts`,
+        `L’indice price ${model.rhoImpl.toFixed(2)}, vos titres ont réalisé ${model.rhoReal.toFixed(2)} entre eux sur 60 séances${v === 'favorable' ? '' : v === 'neutre' ? ` : une prime sous ${g.DXPremium.COST_PTS} points ne paie pas les frais d’exécution` : ' : ils se dispersent moins que prévu'}.`);
     } else add(construction, 'manual', 'Prime de corrélation non mesurable', 'Corrélation implicite ou réalisée indisponible.');
 
     if (model) {

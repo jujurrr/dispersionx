@@ -1,6 +1,6 @@
 /* ═══════════════════════════════════════════════════════════════
    DispersionX — Référentiel statique et listes du mode invité
-   Présentation des indices, ETF négociables, échéances d'options, stockage local des listes.
+   Présentation des indices, ETF négociables, stockage local des listes.
 
    ⚠️ AUCUN chiffre de marché ici. Ce fichier contenait des cours, des volatilités, des scores et une
    checklist de démonstration, servis dès qu'un appel échouait : impossible alors de distinguer une
@@ -8,6 +8,8 @@
    ═══════════════════════════════════════════════════════════════ */
 (function () {
 
+  // Date des compositions et des poids (INDEX_ASOF, api/indices/[symbol]/components.js), affichée sur chaque indice.
+  const ASOF = '2026-12-22';
   const INDICES = [
     {
       symbol: 'SPX', name: 'S&P 500', country_flag: '🇺🇸', currency: 'USD',
@@ -17,7 +19,7 @@
     },
     {
       symbol: 'NDX', name: 'Nasdaq-100', country_flag: '🇺🇸', currency: 'USD',
-      n_components: 100, color: '#2bb877', etf_proxy: 'QQQ',
+      n_components: 101, color: '#2bb877', etf_proxy: 'QQQ',
       options_liquid: true, description: 'Exposition forte au secteur tech/croissance. Volatilité implicite généralement plus élevée.',
       difficulty: 'avancé',
     },
@@ -63,72 +65,6 @@
   }
   window.DXProxy = { PROXY_SCALE, tradableIndex };
 
-  // ── Échéances d'options réelles ──────────────────────────────────
-  // On propose le VENDREDI le plus proche de chaque durée cible (14/30/45/60 j)
-  // → l'utilisateur garde ses horizons habituels (dont ~30 j). L'échéance
-  // choisie est stockée dans la stratégie et sert de SEULE source de vérité :
-  // construction, sizing, DTE, suivi (reprise) ET export IBKR s'appuient tous
-  // dessus → aucune divergence. `monthly` (3e vendredi) = échéance MENSUELLE
-  // standard, cotée pour TOUTES les actions ; les weeklies manquent à certaines
-  // valeurs peu liquides — l'export le vérifie sur la vraie chaîne d'options.
-  function _fridayNear(targetDays) {
-    const d = new Date(); d.setHours(12, 0, 0, 0);
-    d.setDate(d.getDate() + targetDays);
-    let delta = 5 - d.getDay();            // 5 = vendredi
-    if (delta > 3) delta -= 7;             // arrondi au vendredi le plus proche
-    d.setDate(d.getDate() + delta);
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    while (d <= today) d.setDate(d.getDate() + 7);   // jamais dans le passé
-    return d;
-  }
-  // 3e vendredi du mois (échéance mensuelle standard) = jour 15 à 21 ET vendredi.
-  function _isThirdFriday(d) { return d.getDay() === 5 && d.getDate() >= 15 && d.getDate() <= 21; }
-  function _isoDay(d) { return d.toISOString().slice(0, 10); }
-  function dteTo(iso) {
-    if (!iso) return null;
-    const day = String(iso).slice(0, 10);   // tolère un ISO datetime (round-trip cloud)
-    const t = new Date(day + 'T12:00:00');
-    if (isNaN(t)) return null;               // date invalide → pas de NaN qui se propage
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    return Math.max(0, Math.round((t - today) / 86400000));
-  }
-  function fmtExpiry(iso) {
-    if (!iso) return '';
-    try { return new Date(iso + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }); }
-    catch { return iso; }
-  }
-  function expiriesFor(targets) {
-    const seen = {};
-    return (targets || [14, 30, 45, 60]).map(t => {
-      const d = _fridayNear(t);
-      const iso = _isoDay(d);
-      if (seen[iso]) return null;
-      seen[iso] = true;
-      return { date: iso, dte: dteTo(iso), target: t, monthly: _isThirdFriday(d) };
-    }).filter(Boolean);
-  }
-  // 3e vendredi (échéance mensuelle) à partir d'un ISO 'YYYY-MM-DD'.
-  function isThirdFridayIso(iso) {
-    const d = new Date(String(iso || '').slice(0, 10) + 'T12:00:00');
-    return !isNaN(d) && _isThirdFriday(d);
-  }
-  // Construit des options d'échéance {date,dte,target,monthly} à partir d'une
-  // LISTE de dates réelles (ISO), en prenant la plus proche de chaque durée
-  // cible. Sert à proposer, dès la construction, des échéances cotées par TOUS
-  // les sous-jacents (dédupliquées). Repli : expiriesFor (calendaire) si liste vide.
-  function optionsFromDates(isoList, targets) {
-    const list = (isoList || []).map(s => String(s).slice(0, 10)).filter(s => { const dte = dteTo(s); return dte != null && dte >= 1; });
-    if (!list.length) return [];
-    const seen = {}, out = [];
-    for (const t of (targets || [15, 30, 45, 60])) {
-      let best = null, bestD = Infinity;
-      for (const iso of list) { const d = Math.abs(dteTo(iso) - t); if (d < bestD) { bestD = d; best = iso; } }
-      if (best && !seen[best]) { seen[best] = true; out.push({ date: best, dte: dteTo(best), target: t, monthly: isThirdFridayIso(best) }); }
-    }
-    return out.sort((a, b) => a.dte - b.dte);
-  }
-  window.DXExpiry = { expiriesFor, dteTo, fmtExpiry, isThirdFriday: isThirdFridayIso, optionsFromDates };
-
   // ── Listes du mode INVITÉ (localStorage) — connecté, elles vivent dans Supabase (src/cloud.js) ──
   // Les scores ne sont pas stockés ici : ils se lisent dans DXStore (scoreOf / listScore), calculés du jour.
   const EXAMPLES = [
@@ -153,6 +89,7 @@
   const _today = () => new Date().toISOString().slice(0, 10);
   function _touch(l) { l.n_items = (l.items || []).length; l.updated_at = _today(); }
 
+  INDICES.forEach(i => { i.asof = ASOF; });
   window.DXIndices = INDICES;
   window.DXLocalLists = {
     get lists() { return LISTS; },

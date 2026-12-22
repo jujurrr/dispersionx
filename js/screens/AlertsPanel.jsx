@@ -1,7 +1,7 @@
 /* ─── Panneau Alertes de corrélation (intégré aux Opportunités, Pro) ───
    Crée/gère des alertes « préviens-moi quand la corrélation implicite d'un indice dépasse le Xe
    percentile ». Stockées côté cloud (RLS), évaluées par le cron /api/alerts/run, qui n'envoie rien
-   sans prime positive. Notification par e-mail (si Resend configuré) et visible ici dans tous les cas. */
+   sans prime suffisante (DXPremium). Notification par e-mail (si Resend configuré) et visible ici dans tous les cas. */
 
 // Seuls indices dont la corrélation implicite est mesurable (composants à options accessibles).
 const DX_INDICES = ['SPX', 'NDX', 'DJI'];
@@ -77,7 +77,7 @@ function AlertsPanel({ index, addToast }) {
       {header}
       <div style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ font: 'var(--type-body-sm)', color: 'var(--text-muted)' }}>
-          Recevez une alerte quand la <strong style={{ color: 'var(--text-soft)' }}>corrélation implicite</strong> d'un indice dépasse un percentile de son historique d'options, avec une prime positive sur la corrélation réalisée.
+          Recevez une alerte quand la <strong style={{ color: 'var(--text-soft)' }}>corrélation implicite</strong> d'un indice dépasse un percentile de son historique d'options, avec une prime d'au moins {window.DXPremium.COST_PTS} points sur la corrélation réalisée : en dessous, elle ne paie pas les frais.
         </div>
 
         {/* Création */}

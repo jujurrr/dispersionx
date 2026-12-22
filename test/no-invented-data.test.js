@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import * as E from '../api/_lib/risk-engine.js';
+import '../js/lib/premium.js';
 import '../js/lib/trade-checklist.js';
 import '../js/lib/corr-cost-data.js';
 import { browser, fixture, mount, source, SCORE_LIBS } from './_helpers.js';
@@ -143,7 +144,9 @@ test('checklist : chaque ligne suit la mesure', () => {
   const er = review({ earnings: { events: [{ symbol: 'AAPL', date: '2027-01-08' }, { symbol: 'NVDA', date: '2027-02-20' }], failed: [] } });
   assert.match(find(er, /1 résultat d’entreprise/).detail, /AAPL le 08\/01/);
   assert.deepEqual(er.earningsBefore, ['AAPL'], 'celui de NVDA tombe après l’échéance');
-  assert.equal(find(review({ dte: 0 }), /Échéance dépassée/).status, 'fail');
+  assert.equal(find(review({ dte: 0 }), /Échéance aujourd’hui/).status, 'fail');
+  const past = review({ dte: 0, expired: true, model: null });
+  assert.deepEqual(all(past).map(c => [c.status, c.label]), [['fail', 'Échéance dépassée']], 'échue : un seul motif, pas « cours indisponibles »');
   // Le gain espéré suit la corrélation de l'INDICE ; celle des titres du panier entre eux n'y change rien.
   const cost = (o) => find(review({ model: model(o) }), /coût d’exécution/i);
   assert.equal(cost({ rhoIndex: 0.55 }).status, 'warn');

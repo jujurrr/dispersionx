@@ -1,8 +1,8 @@
 // GET /api/alerts/run?key=SECRET — évaluateur d'alertes de corrélation.
 // À appeler par un cron externe (ex. cron-job.org), ~1×/jour après clôture US.
 // Pour chaque indice ayant des alertes actives, lit le baromètre (/api/correlation/barometer) et
-// déclenche les alertes dont le seuil est franchi ET dont la prime est positive : une corrélation chère
-// qui se réalise encore plus haut n'est pas une opportunité. Déclenchement sur FRONT (edge-trigger) :
+// déclenche les alertes dont le seuil est franchi ET dont la prime paie les frais (js/lib/premium.js) :
+// une corrélation chère qui se réalise encore plus haut n'est pas une opportunité. Déclenchement sur FRONT (edge-trigger) :
 // on n'e-maile qu'au passage au-dessus du seuil, pas à chaque exécution.
 // E-mail via Resend si RESEND_API_KEY + ALERTS_FROM sont définis ; sinon
 // l'alerte est marquée déclenchée et reste visible dans l'app.
@@ -75,7 +75,7 @@ export default async (req) => {
     checked++;
     const pct = cur.percentile;
     const armed = !a.triggered_at;                       // pas encore déclenchée
-    if (pct >= a.threshold && cur.prime > 0 && armed) {
+    if (pct >= a.threshold && cur.tone === 'pos' && armed) {   // prime qui paie les frais, comme à l'écran
       const emailed = await sendEmail(a.email, a.index_symbol, pct, cur.prime, cur.verdict);
       await sbPatch(a.id, { triggered_at: new Date().toISOString(), notified_at: emailed ? new Date().toISOString() : null, last_percentile: pct });
       // Notification in-app (fil Activité), en plus de l'e-mail. Non bloquant.

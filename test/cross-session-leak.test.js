@@ -10,12 +10,14 @@ import { readFileSync } from 'node:fs';
 import { transformSync } from '@babel/core';
 import React from 'react';
 import vm from 'node:vm';
+import '../js/lib/market-hours.js';
+import '../js/lib/expiry.js';   // le VRAI décompte des jours : une imitation masquait le jour de trop
 
 function loadBuilder() {
   const handlers = {};
   const win = {
     React, DXMoney: null, DXCloud: { pro: true },
-    DXExpiry: { fmtExpiry: d => d, dteTo: () => 30 },
+    DXExpiry: globalThis.DXExpiry,
     addEventListener: (evt, fn) => { (handlers[evt] = handlers[evt] || []).push(fn); },
     removeEventListener() {}, dispatchEvent() {},
     DispersionXDesignSystem_cb86be: {

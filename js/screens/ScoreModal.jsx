@@ -363,27 +363,21 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
 
               {/* IV Rank */}
               {stock.iv_rank && (() => {
-                // Deux méthodes rangent une VRAIE IV dans de VRAIES IV : `true_iv` (historique de
-                // snapshots accumulé) et `true_iv_snapshot` (plage 52 sem. mesurée sur notre
-                // historique d'options). Seul `hv_estimated` est un proxy — il ne corrèle qu'à
-                // 0,38 avec le vrai rang, d'où l'intérêt de ne PAS l'étiqueter « réel ».
-                const ivrTrue = stock.iv_rank.method === 'true_iv' || stock.iv_rank.method === 'true_iv_snapshot';
+                // `hv_estimated` est un proxy qui ne corrèle qu'à 0,38 avec le vrai rang : jamais étiqueté « réel ».
+                const ivrTrue = stock.iv_rank.method !== 'hv_estimated';
                 return (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, padding: '14px 16px', background: 'var(--bg-elevated)', borderRadius: 'var(--radius-lg)', border: '1px solid var(--border)' }}>
                   <div>
                     <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: 4 }}>{ivrTrue ? 'IV Rank (réel)' : 'IV Rank (estimé HV)'}</div>
                     <div style={{ font: '700 22px/1 var(--font-mono)', color: 'var(--text)' }}>{stock.iv_rank.iv_rank}%</div>
-                    {!ivrTrue && stock.iv_rank.true_days > 0 && (
-                      <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 2 }}>vrai IV rank en constitution · {stock.iv_rank.true_days} j</div>
-                    )}
                   </div>
                   <div>
                     <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: 4 }}>IV Percentile</div>
                     <div style={{ font: '700 22px/1 var(--font-mono)', color: stock.iv_rank.iv_percentile != null ? 'var(--text)' : 'var(--text-dim)' }}>{stock.iv_rank.iv_percentile != null ? stock.iv_rank.iv_percentile + '%' : '—'}</div>
-                    <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 2 }}>{stock.iv_rank.iv_percentile != null ? 'des jours avaient une IV plus basse' : 'historique quotidien trop court'}</div>
+                    <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 2 }}>{stock.iv_rank.iv_percentile != null ? 'des semaines avaient une IV plus basse' : 'pas encore un an de relevés'}</div>
                   </div>
                   <div>
-                    <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: 4 }}>{ivrTrue ? 'Range 52 sem. (IV)' : 'Range 1 an (HV)'}</div>
+                    <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', marginBottom: 4 }}>{ivrTrue ? `Range ${stock.iv_rank.weeks} sem. (IV)` : 'Range 1 an (HV)'}</div>
                     <div style={{ font: 'var(--type-data-sm)', color: 'var(--text-soft)' }}>{stock.iv_rank.iv_min?.toFixed(1)}% – {stock.iv_rank.iv_max?.toFixed(1)}%</div>
                     <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 2 }}>{stock.iv_rank.note}</div>
                   </div>

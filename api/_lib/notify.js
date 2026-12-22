@@ -42,14 +42,15 @@ export function deltaDriftNotif(pos, v, { frac = 0.15, floor = 150 } = {}) {
 
 // Seuil de P&L : gain (≥ +win) ou perte (≤ loss) notable vs prime engagée.
 export function pnlNotif(pos, v, { win = 0.5, loss = -0.3 } = {}) {
-  const pnl = v ? v.total_pnl : null;
+  const pnl = v ? v.total_pnl_dyn ?? v.total_pnl : null;   // le P&L affiché : couverture estimée comprise
   const gross = grossPremium(pos && pos.strategy);
   if (pnl == null || !isFinite(pnl) || !(gross > 0)) return null;
   const r = pnl / gross;
   const name = (pos && pos.name) || 'position';
   const dteTxt = v.dte != null ? ` DTE restant ${v.dte}.` : '';
-  const breakdown = (typeof v.straddle_pnl === 'number' && typeof v.hedge_pnl === 'number' && Math.abs(v.hedge_pnl) >= 1)
-    ? ` (straddles ${Math.round(v.straddle_pnl)} $ · couverture ${Math.round(v.hedge_pnl)} $)` : '';
+  const hedge = v.hedge_pnl_dyn ?? v.hedge_pnl;
+  const breakdown = (typeof v.straddle_pnl === 'number' && typeof hedge === 'number' && Math.abs(hedge) >= 1)
+    ? ` (straddles ${Math.round(v.straddle_pnl)} $ · couverture ${Math.round(hedge)} $)` : '';
   if (r >= win) return { kind: 'pnl', tone: 'pos', title: `Gain notable — ${name}`, body: `P&L +${Math.round(pnl)} $ (+${Math.round(r * 100)} % de la prime engagée)${breakdown}.${dteTxt} Envisage une prise de profit.`, ref: `pos:${pos && pos.id}:pnlwin` };
   if (r <= loss) return { kind: 'pnl', tone: 'neg', title: `Perte notable — ${name}`, body: `P&L ${Math.round(pnl)} $ (${Math.round(r * 100)} % de la prime engagée)${breakdown}.${dteTxt} Revois la thèse et le risque.`, ref: `pos:${pos && pos.id}:pnlloss` };
   return null;

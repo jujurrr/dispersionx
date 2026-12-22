@@ -15,6 +15,7 @@ import { transformSync } from '@babel/core';
 import { JSDOM } from 'jsdom';
 import React from 'react';
 import vm from 'node:vm';
+import '../js/lib/premium.js';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 global.window = dom.window;
@@ -31,6 +32,7 @@ const { createRoot } = await import('react-dom/client');
 // niveau du module, donc accessible dans le contexte vm où le fichier s'exécute.
 function loadPlaybook() {
   const win = {
+    DXPremium: globalThis.DXPremium,
     React, location: { origin: 'http://localhost' },
     localStorage: { length: 0, key: () => null, getItem: () => null, setItem() {}, removeItem() {} },
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},

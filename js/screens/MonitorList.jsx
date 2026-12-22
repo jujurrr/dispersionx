@@ -30,6 +30,24 @@ function MonitorList({ onNav, addToast, mode, pro, lists }) {
     return () => { cancelled = true; window.removeEventListener('dx-auth-change', onChange); window.removeEventListener('dx-positions-changed', onChange); };
   }, [pro]);
 
+  // Positions échues sans règlement enregistré : on le calcule une fois, l'une après l'autre, et la
+  // carte se met à jour. Un échec (marché injoignable) sera retenté à la prochaine visite.
+  const tried = React.useRef(new Set());
+  const [settling, setSettling] = React.useState(false);
+  React.useEffect(() => {
+    const todo = positions.filter(p => dxPosState(p) === 'expired' && !p.final && !tried.current.has(p.id));
+    if (!todo.length || settling || !DXApi.settlePosition) return;
+    todo.forEach(p => tried.current.add(p.id));
+    setSettling(true);
+    (async () => {
+      for (const p of todo) {
+        const row = await DXApi.settlePosition(p.id).catch(() => null);
+        if (row) setPositions(ps => ps.map(x => (x.id === row.id ? row : x)));
+      }
+      setSettling(false);
+    })();
+  }, [positions, settling]);
+
   // ── Vue (grille / groupes / chronologique) — préférence mémorisée. ──
   const [view, setView] = React.useState(() => { try { return localStorage.getItem('dx-monitor-view') || 'grid'; } catch { return 'grid'; } });
   React.useEffect(() => { try { localStorage.setItem('dx-monitor-view', view); } catch {} }, [view]);
@@ -78,7 +96,7 @@ function MonitorList({ onNav, addToast, mode, pro, lists }) {
   };
 
   const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12 };
-  const cardOf = (p) => <PositionCard key={p.id} pos={p} onNav={onNav} lists={lists} onGroup={openGroup} />;
+  const cardOf = (p) => <PositionCard key={p.id} pos={p} onNav={onNav} lists={lists} onGroup={openGroup} settling={settling} />;
   // Sélecteur de vues — même composant que « Mes listes ».
   const viewBtn = (key, label) => (
     <button key={key} onClick={() => setView(key)}
@@ -121,8 +139,8 @@ function MonitorList({ onNav, addToast, mode, pro, lists }) {
     )
   );
 
-  const open = decorated.filter(p => p.status === 'open' || p.status === 'sain' || p.status === 'surveiller');
-  const closed = decorated.filter(p => p.status === 'closed' || p.status === 'ferme');
+  const sections = [['open', 'Positions ouvertes'], ['expired', 'Positions expirées'], ['closed', 'Positions fermées']]
+    .map(([state, title]) => ({ title, list: decorated.filter(p => dxPosState(p) === state) })).filter(x => x.list.length);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
@@ -182,25 +200,15 @@ function MonitorList({ onNav, addToast, mode, pro, lists }) {
           </div>
         </div>
       ) : view === 'grid' ? (
-        /* ── Vue Grille (par défaut) : sections Ouvertes / Fermées, inchangées ── */
-        <>
-          {open.length > 0 && (
-            <section>
-              <h2 style={{ font: 'var(--type-h2)', letterSpacing: 'var(--track-snug)', color: 'var(--text)', margin: '0 0 14px' }}>
-                Positions ouvertes <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-muted)', fontWeight: 400 }}>({open.length})</span>
-              </h2>
-              <div style={gridStyle}>{open.map(cardOf)}</div>
-            </section>
-          )}
-          {closed.length > 0 && (
-            <section>
-              <h2 style={{ font: 'var(--type-h2)', letterSpacing: 'var(--track-snug)', color: 'var(--text)', margin: '0 0 14px' }}>
-                Positions fermées <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-muted)', fontWeight: 400 }}>({closed.length})</span>
-              </h2>
-              <div style={gridStyle}>{closed.map(cardOf)}</div>
-            </section>
-          )}
-        </>
+        /* ── Vue Grille (par défaut) : ouvertes, expirées (réglées à l'échéance), fermées ── */
+        sections.map(({ title, list }) => (
+          <section key={title}>
+            <h2 style={{ font: 'var(--type-h2)', letterSpacing: 'var(--track-snug)', color: 'var(--text)', margin: '0 0 14px' }}>
+              {title} <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-muted)', fontWeight: 400 }}>({list.length})</span>
+            </h2>
+            <div style={gridStyle}>{list.map(cardOf)}</div>
+          </section>
+        ))
       ) : view === 'groups' ? (
         /* ── Vue Groupes : sections repliables + « Sans groupe » en dernier ── */
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -256,7 +264,7 @@ function MonitorList({ onNav, addToast, mode, pro, lists }) {
                     <div style={{ display: 'flex', gap: 14, marginBottom: 10 }}>
                       {/* Colonne frise : puce + trait */}
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: 14, flexShrink: 0 }}>
-                        <span style={{ width: 10, height: 10, borderRadius: '50%', marginTop: 18, background: (p.status === 'open' || p.status === 'sain' || p.status === 'surveiller') ? 'var(--pos)' : 'var(--text-dim)', border: '2px solid var(--bg-base)', boxShadow: '0 0 0 2px var(--border)' }} />
+                        <span style={{ width: 10, height: 10, borderRadius: '50%', marginTop: 18, background: dxPosState(p) === 'open' ? 'var(--pos)' : 'var(--text-dim)', border: '2px solid var(--bg-base)', boxShadow: '0 0 0 2px var(--border)' }} />
                         <span style={{ flex: 1, width: 2, background: 'var(--border-subtle)', marginTop: 2 }} />
                       </div>
                       {/* Carte position réutilisée */}
@@ -318,12 +326,19 @@ function MonitorList({ onNav, addToast, mode, pro, lists }) {
   );
 }
 
-function PositionCard({ pos, onNav, lists, onGroup }) {
+// État d'une position : fermée par l'utilisateur, échue (options réglées), ou ouverte.
+function dxPosState(p) {
+  const open = p.status === 'open' || p.status === 'sain' || p.status === 'surveiller';
+  return !open ? 'closed' : p.expired ? 'expired' : 'open';
+}
+
+function PositionCard({ pos, onNav, lists, onGroup, settling }) {
   const _fx = window.useCurrency ? window.useCurrency() : null;   // re-render au changement de devise
-  const isOpen = pos.status === 'open' || pos.status === 'sain' || pos.status === 'surveiller';
+  const state = dxPosState(pos), isOpen = state === 'open';
   // P&L affiché : reprise serveur si dispo, sinon dernier P&L mark-to-market connu
   // (snapshots). null = aucun P&L de marché encore relevé.
-  const pnl = pos.pnl != null ? pos.pnl : (pos.last_pnl != null ? pos.last_pnl : null);
+  // Position échue : seul son règlement compte, pas le dernier relevé d'avant l'échéance.
+  const pnl = state === 'expired' && !pos.final ? null : pos.pnl != null ? pos.pnl : (pos.last_pnl != null ? pos.last_pnl : null);
   const pctBase = pos.entry_prem_gross;   // prime brute engagée → base du %
   const pct = (pnl != null && pctBase > 0) ? (pnl / pctBase * 100) : null;
   const date = (pos.committed_at || pos.opened || '').slice(0, 10);
@@ -359,7 +374,7 @@ function PositionCard({ pos, onNav, lists, onGroup }) {
           border: `1px solid ${isOpen ? 'var(--pos)' : 'var(--border)'}`,
           textTransform: 'uppercase', letterSpacing: '0.04em',
         }}>
-          {isOpen ? 'Ouverte' : 'Fermée'}
+          {{ open: 'Ouverte', expired: 'Expirée', closed: 'Fermée' }[state]}
         </span>
       </div>
       <div style={{ font: 'var(--type-body-sm)', color: 'var(--text-muted)', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -367,12 +382,13 @@ function PositionCard({ pos, onNav, lists, onGroup }) {
           {pos.index_symbol || pos.idx} · {pos.strategy_type || 'dispersion'}
           {listName && ` · ${listName}`}
           {date && ` · ouvert le ${date}`}
+          {state === 'expired' && window.DXExpiry && ` · expirée le ${window.DXExpiry.fmtExpiry(pos.expiry)}`}
         </span>
         {pos.group_name && <span style={{ font: '600 9px/1 var(--font-mono)', padding: '2px 7px', borderRadius: 'var(--radius-pill)', background: 'var(--accent-soft)', color: 'var(--accent-hover)', border: '1px solid var(--accent-border)' }}>🗂 {pos.group_name}</span>}
       </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div style={{ font: 'var(--type-data)', color: pnl == null ? 'var(--text-muted)' : pnl >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>
-          {pnl == null ? (pos.dte != null ? pos.dte + ' DTE restant' : '—') : (
+          {pnl == null ? (state === 'expired' ? (settling ? 'Règlement en cours…' : Date.now() - window.DXExpiry.closeTime(pos.expiry) < 86400000 ? 'Résultat définitif demain' : 'Règlement indisponible') : pos.dte != null ? pos.dte + ' DTE restant' : '—') : (
             <>
               {window.DXMoney ? window.DXMoney.format(pnl) : ((pnl >= 0 ? '+' : '') + pnl.toLocaleString('fr-FR') + ' $')}
               {pct != null && <span style={{ font: 'var(--type-caption)', fontWeight: 600, marginLeft: 6 }}>{(pct >= 0 ? '+' : '−') + Math.abs(pct).toFixed(1) + '%'}</span>}
@@ -380,7 +396,7 @@ function PositionCard({ pos, onNav, lists, onGroup }) {
           )}
         </div>
         <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>
-          {pos.n_snapshots || 0} snapshot(s)
+          {pos.final ? 'résultat final' : `${pos.n_snapshots || 0} snapshot(s)`}
         </div>
       </div>
       {onGroup && (
@@ -397,3 +413,4 @@ function PositionCard({ pos, onNav, lists, onGroup }) {
 }
 
 window.MonitorList = MonitorList;
+window.dxPosState = dxPosState;

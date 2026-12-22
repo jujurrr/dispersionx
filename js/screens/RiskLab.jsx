@@ -17,23 +17,21 @@ function fmtMoney(n) {
   return (n >= 0 ? '+' : '−') + s + ' ' + sym;
 }
 
+/* Stratégie enregistrée d'une liste, si elle est encore en cours. Échue, elle n'a plus de risque à
+   analyser : on rend sa date (`expiredOn`) et l'écran propose de la reconstruire. */
+function savedStrategy(listId) {
+  try {
+    const s = listId ? JSON.parse(localStorage.getItem('dx-strategy-' + listId) || 'null') : null, cal = s && window.DXExpiry.clockOf(s);
+    return cal && cal.expired ? { strategy: null, expiredOn: cal.expiry } : { strategy: s, expiredOn: null };
+  } catch { return { strategy: null, expiredOn: null }; }
+}
+
 /* ── Chargement du modèle d'une liste ou d'une stratégie, au cours du jour ──
    Partagé avec la checklist. Retour : { model } ou { error: 'empty' | 'market' }. Rien n'est
    remplacé par une valeur par défaut : sans cours ni IV d'indice, il n'y a pas de modèle. */
 async function loadModel({ listId, strategy, indexSym }) {
-  // Les grecs se calculent sur le DTE RESTANT, pas sur la durée initiale. Priorité à la vraie date
-  // d'échéance (expiry) ; repli : builtAt + durée.
-  const dteTotal = strategy?.duration || 30;
-  let daysSince = 0, duration = dteTotal;
-  const dteLeft = strategy?.expiry && window.DXExpiry ? window.DXExpiry.dteTo(strategy.expiry) : null;
-  if (dteLeft != null) {
-    duration = Math.max(1, dteLeft);
-    daysSince = Math.max(0, dteTotal - dteLeft);
-  } else if (strategy?.builtAt) {
-    const d = Math.floor((Date.now() - new Date(strategy.builtAt).getTime()) / 86400000);
-    if (isFinite(d) && d > 0) daysSince = d;
-    duration = Math.max(1, dteTotal - daysSince);
-  }
+  // Les grecs se calculent sur les jours RESTANTS, pas sur la durée initiale.
+  const cal = strategy ? window.DXExpiry.clockOf(strategy) : null, duration = cal ? Math.max(1, cal.left) : 30;
 
   let tickers = (strategy?.components || []).map(c => c.ticker);
   if (!tickers.length) {
@@ -69,8 +67,8 @@ async function loadModel({ listId, strategy, indexSym }) {
   if (!m) return { error: 'market' };
   m.indexEtf = tr?.etf || strategy?.indexEtf || indexSym;
   m.indexLabel = m.indexEtf !== indexSym ? m.indexEtf + ' (' + indexSym + ')' : indexSym;
-  m.daysSince = daysSince;
-  m.dteTotal = dteTotal;
+  m.daysSince = cal ? cal.age : 0;
+  m.dteTotal = cal ? cal.total : duration;
   m.indexFromEntry = !sn;
   // Titres sans options accessibles (Europe) : leur IV est déduite de la volatilité historique.
   m.ivEstimated = tickers.filter(t => volMap[t].iv_src === 'hv_estimate');
@@ -371,13 +369,9 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
   const [attempt,  setAttempt]  = React.useState(0);
   const [loading,  setLoading]  = React.useState(true);
   const [scenario, setScenario] = React.useState(0);
-  const [strategy, setStrategy] = React.useState(() => {
-    // Charge la stratégie dès le 1er rendu → la signature du cache est correcte
-    // immédiatement (pas de calcul intermédiaire « sans stratégie »).
-    const lid = listIdParam || (moduleCtx && moduleCtx.listId) || null;
-    if (!lid) return null;
-    try { const raw = localStorage.getItem('dx-strategy-' + lid); return raw ? JSON.parse(raw) : null; } catch { return null; }
-  });
+  // Chargée dès le 1er rendu → la signature du cache est correcte immédiatement (pas de calcul
+  // intermédiaire « sans stratégie »).
+  const [{ strategy, expiredOn }, setSaved] = React.useState(() => savedStrategy(listIdParam || (moduleCtx && moduleCtx.listId)));
   // Couverture delta : suit ce qui a été choisi à la Construction, modifiable ici
   const [deltaHedge, setDeltaHedge] = React.useState('none');
   // En mode embarqué (dans le Builder) on n'affiche pas la garde : on est déjà
@@ -404,17 +398,14 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
   // liste courante n'en a pas) — le Risk Lab s'aligne sur cette stratégie.
   React.useEffect(() => {
     setForceEstimate(!!embedded);
-    if (!listId) { setStrategy(null); setDeltaHedge('none'); return; }
-    try {
-      const raw = localStorage.getItem('dx-strategy-' + listId);
-      const s = raw ? JSON.parse(raw) : null;
-      setStrategy(s);
-      setDeltaHedge(s?.deltaHedge || 'none');
-    } catch { setStrategy(null); setDeltaHedge('none'); }
+    const saved = savedStrategy(listId);
+    setSaved(saved);
+    setDeltaHedge(saved.strategy?.deltaHedge || 'none');
   }, [listId]);
 
+  const asked = !!strategy || forceEstimate;   // sans stratégie en cours, on ne charge rien avant que l'estimation soit demandée
   React.useEffect(() => {
-    if (!hasCtx) return;
+    if (!hasCtx || !asked) return;
     // Cache : réutilise le modèle si la stratégie (signature) n'a pas changé et
     // que le cache est frais → pas de recalcul en re-entrant dans le module.
     const sig = listId + '|' + (ctx.listIndex || '') + '|' + (strategy ? JSON.stringify(strategy) : 'none');
@@ -439,7 +430,7 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
       setModel(m || null); setFailed(error || null); setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [listId, strategy, ctx.listIndex, attempt]);
+  }, [listId, strategy, ctx.listIndex, attempt, asked]);
 
   if (!hasCtx) {
     return (
@@ -452,32 +443,9 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
     );
   }
 
-  if (!loading && failed) return (
-    <div style={{ padding: 60, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>
-      {failed === 'empty'
-        ? 'Cette liste est vide : ajoutez des actions pour en analyser le risque.'
-        : 'Cours ou volatilité de l\'indice indisponibles pour le moment. Aucun chiffre n\'est affiché plutôt qu\'une estimation.'}
-      <div style={{ marginTop: 14 }}>
-        <button onClick={() => failed === 'empty' ? onNav && onNav('list-detail', { listId }) : setAttempt(a => a + 1)} style={{ font: '600 12px/1 var(--font-sans)', padding: '9px 18px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>{failed === 'empty' ? 'Ouvrir la liste' : 'Réessayer'}</button>
-      </div>
-    </div>
-  );
-  if (loading || !model) return (
-    window.DXLoader ? (
-      <window.DXLoader title="Analyse du risque" steps={[
-        'Valorisation Black-Scholes de chaque jambe…',
-        'Calcul des grecs nets (vega, theta, gamma, delta $)…',
-        'Simulation des scénarios de stress (sell-off, vol crush, hausse IV)…',
-        'Estimation du P&L et des seuils de risque…',
-      ]} />
-    ) : (
-      <div style={{ padding: 80, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>Calcul du risque…</div>
-    )
-  );
-
   // ── Garde : le Risk Lab analyse une stratégie construite. Sans stratégie
   //    sauvegardée pour cette liste, on invite d'abord à la construire. ──
-  if (!strategy && !forceEstimate) {
+  if (!asked) {
     const flow = [
       { n: '1', t: 'Construction', d: 'Choisir l\'indice, l\'échéance, les composants et le nombre de contrats (sizing vega-neutre).', on: false },
       { n: '2', t: 'Risk Lab', d: 'Grecs, scénarios et P&L calculés sur les quantités réelles de la stratégie.', on: true },
@@ -496,7 +464,7 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
             <div>
               <h1 style={{ font: 'var(--type-h1)', letterSpacing: 'var(--track-snug)', color: 'var(--text)', margin: '0 0 8px' }}>Construisez d'abord votre stratégie</h1>
               <p style={{ font: 'var(--type-body)', color: 'var(--text-muted)', margin: 0, maxWidth: 540 }}>
-                Le Risk Lab calcule les grecs, les scénarios et les P&L sur les <strong style={{ color: 'var(--text-soft)' }}>quantités réelles</strong> de votre stratégie (contrats indice + composants, sizing vega-neutre). Cette liste n'a pas encore de stratégie sauvegardée.
+                Le Risk Lab calcule les grecs, les scénarios et les P&L sur les <strong style={{ color: 'var(--text-soft)' }}>quantités réelles</strong> de votre stratégie (contrats indice + composants, sizing vega-neutre). {expiredOn ? <>La stratégie enregistrée pour cette liste a <strong style={{ color: 'var(--text-soft)' }}>expiré le {window.DXExpiry.fmtExpiry(expiredOn)}</strong> : reconstruisez-la sur une échéance à venir.</> : "Cette liste n'a pas encore de stratégie sauvegardée."}
               </p>
             </div>
           </div>
@@ -526,6 +494,29 @@ function RiskLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, onModuleC
       </div>
     );
   }
+
+  if (!loading && failed) return (
+    <div style={{ padding: 60, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>
+      {failed === 'empty'
+        ? 'Cette liste est vide : ajoutez des actions pour en analyser le risque.'
+        : 'Cours ou volatilité de l\'indice indisponibles pour le moment. Aucun chiffre n\'est affiché plutôt qu\'une estimation.'}
+      <div style={{ marginTop: 14 }}>
+        <button onClick={() => failed === 'empty' ? onNav && onNav('list-detail', { listId }) : setAttempt(a => a + 1)} style={{ font: '600 12px/1 var(--font-sans)', padding: '9px 18px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>{failed === 'empty' ? 'Ouvrir la liste' : 'Réessayer'}</button>
+      </div>
+    </div>
+  );
+  if (loading || !model) return (
+    window.DXLoader ? (
+      <window.DXLoader title="Analyse du risque" steps={[
+        'Valorisation Black-Scholes de chaque jambe…',
+        'Calcul des grecs nets (vega, theta, gamma, delta $)…',
+        'Simulation des scénarios de stress (sell-off, vol crush, hausse IV)…',
+        'Estimation du P&L et des seuils de risque…',
+      ]} />
+    ) : (
+      <div style={{ padding: 80, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>Calcul du risque…</div>
+    )
+  );
 
   // ── Modèle effectif : le choix de couverture courant (hérité de la
   //    Construction, modifiable ici) pilote le terme delta de tous les calculs ──

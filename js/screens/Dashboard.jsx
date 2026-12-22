@@ -1,21 +1,19 @@
 /* ─── Régime de dispersion : carrousel multi-indices (live) ──────────
-   FAVORABLE = marché calme + prime positive ; PRUDENCE = vol qui spike (stress →
-   tout se corrèle → la dispersion perd) ou prime négative ; MITIGÉ entre. Seuils
-   IV = standards VIX. Le carrousel fait défiler le profil de chaque indice avec
+   FAVORABLE = marché calme + prime qui paie les frais (DXPremium) ; PRUDENCE = vol qui
+   spike (stress → tout se corrèle → la dispersion perd) ou prime nulle ou négative ;
+   MITIGÉ entre. Seuils IV = standards VIX. Sert aussi au « Signal global » du SPX. Le carrousel fait défiler le profil de chaque indice avec
    une animation latérale (‹ ›). */
 const INDEX_LABELS = { SPX: 'S&P 500', NDX: 'Nasdaq 100', DJI: 'Dow Jones', CAC: 'CAC 40', DAX: 'DAX' };
 
 function regimeOf(iv, prime, na) {
   if (na) return { tone: 'var(--text-muted)', verdict: 'Non mesurable', msg: "Corrélation implicite non mesurable : les composants de cet indice n'ont pas d'options accessibles." };
   if (iv == null || prime == null) return { tone: 'var(--text-muted)', verdict: 'En cours', msg: 'Données de marché en cours de chargement…' };
-  if (iv > 30 || prime < 0) return {
-    tone: 'var(--neg)', verdict: 'Prudence',
-    msg: iv > 30
-      ? `Volatilité élevée (IV ${iv.toFixed(0)} %) : en régime de stress la corrélation grimpe et la dispersion perd. À éviter.`
-      : `Prime négative (${prime} pts) : le marché price moins de synchronisation que celle observée. Peu favorable.`,
-  };
-  if (iv < 22 && prime > 3) return { tone: 'var(--pos)', verdict: 'Favorable', msg: `Marché calme (IV ${iv.toFixed(0)} %) et prime généreuse (+${prime} pts) : les actions bougent chacune de leur côté — le contexte où la dispersion tend à payer.` };
-  return { tone: 'var(--warn)', verdict: 'Mitigé', msg: `Contexte intermédiaire (IV ${iv.toFixed(0)} %, prime ${prime >= 0 ? '+' : ''}${prime} pts) : ni franchement calme, ni en stress.` };
+  const v = window.DXPremium.verdict(prime).key, ivTxt = `IV ${iv.toFixed(0)} %`, signed = (prime > 0 ? '+' : '') + prime + ' pts';
+  if (iv > 30) return { tone: 'var(--neg)', verdict: 'Prudence', msg: `Volatilité élevée (${ivTxt}) : en régime de stress la corrélation grimpe et la dispersion perd. À éviter.` };
+  if (v === 'defavorable') return { tone: 'var(--neg)', verdict: 'Prudence', msg: `Prime ${prime < 0 ? 'négative' : 'nulle'} (${signed}) : le marché ne price pas plus de synchronisation que celle observée. Peu favorable.` };
+  if (v === 'neutre') return { tone: 'var(--warn)', verdict: 'Mitigé', msg: `Prime mince (${signed}, ${ivTxt}) : positive, mais sous les ${window.DXPremium.COST_PTS} points qui paient les frais d'exécution.` };
+  if (iv < 22) return { tone: 'var(--pos)', verdict: 'Favorable', msg: `Marché calme (${ivTxt}) et prime suffisante (${signed}) : les actions bougent chacune de leur côté — le contexte où la dispersion tend à payer.` };
+  return { tone: 'var(--warn)', verdict: 'Mitigé', msg: `Prime suffisante (${signed}), mais marché nerveux (${ivTxt}) : la corrélation peut remonter vite.` };
 }
 
 function RegimeCarousel({ regimes, mode }) {
@@ -182,16 +180,18 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
   const spxRho = oppRho.SPX || null;
   const rhoI   = spxRho ? spxRho.impl : null;
   const prime  = spxRho ? spxRho.prime : null;
-  const signal = prime != null ? (prime > 5 ? 'Favorable' : prime > 0 ? 'Neutre' : 'Défavorable') : '···';
-  const sigAccent = prime != null ? (prime > 5 ? 'var(--pos)' : prime > 0 ? 'var(--warn)' : 'var(--neg)') : 'var(--text-muted)';
+  // Même lecture que la carte « Régime de dispersion » du SPX, un peu plus haut.
+  const signal = regimeOf(ivByIndex.SPX ?? ivAtm, prime, false);
 
   // Lecture du jour — DYNAMIQUE (la prime change de signe : jamais codée en dur).
-  const primeState = prime == null ? 'load' : prime > 0 ? 'pos' : prime < 0 ? 'neg' : 'flat';
+  const primeState = prime == null ? 'load' : prime < 0 ? 'neg' : prime === 0 ? 'flat' : window.DXPremium.verdict(prime).key === 'favorable' ? 'pos' : 'thin';
   const primeSigned = prime != null ? (prime >= 0 ? '+' : '') + prime + ' pts' : '';
   const heroLine = primeState === 'load'
     ? "Lecture du jour : la prime de corrélation du SPX se calcule… Un repère à analyser, pas une recommandation."
     : primeState === 'pos'
       ? `Lecture du jour : la prime de corrélation est positive sur le SPX (${primeSigned}). Un signal à analyser, pas une recommandation.`
+      : primeState === 'thin'
+      ? `Lecture du jour : la prime de corrélation est mince sur le SPX (${primeSigned}) — trop peu pour payer les frais d'exécution. Un repère à analyser, pas une recommandation.`
       : primeState === 'neg'
         ? `Lecture du jour : la prime de corrélation est négative sur le SPX (${primeSigned}) — contexte peu favorable. Un repère à analyser, pas une recommandation.`
         : "Lecture du jour : la prime de corrélation du SPX est ~nulle. Un repère à analyser, pas une recommandation.";
@@ -199,6 +199,8 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
     ? "La prime de corrélation du SPX (ρ implicite − ρ réalisée) est en cours de calcul. C'est le cœur du signal de dispersion : quand le marché price une corrélation plus forte que celle observée, il y a une opportunité potentielle — à confirmer avec la liquidité, les earnings et le coût d'exécution."
     : primeState === 'pos'
       ? "La prime de corrélation est positive : le marché price une synchronisation plus forte que celle observée récemment sur les composants. C'est le contexte favorable à une dispersion classique — à confirmer avec la liquidité, les earnings et le coût d'exécution."
+      : primeState === 'thin'
+      ? `La prime de corrélation est positive mais mince : sous ${window.DXPremium.COST_PTS} points, elle ne paie pas les frais d'exécution d'une dispersion. Mieux vaut attendre qu'elle s'élargisse.`
       : primeState === 'neg'
         ? "La prime de corrélation est négative : le marché price MOINS de synchronisation que celle observée récemment sur les composants. Peu favorable à une dispersion classique — mieux vaut attendre que la prime se reconstitue, ou réduire la taille."
         : "La prime de corrélation est ~nulle : ni chère, ni bon marché. Rien ne justifie d'initier une dispersion sur ce seul chiffre.";
@@ -206,9 +208,9 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
   const marketCards = [
     { label: 'IV ATM SPX', value: ivAtm != null ? ivAtm.toFixed(1) : '···', unit: '%', accent: 'var(--warn)', hint: vol?.source === 'alpaca' ? 'Alpaca' : 'Est.' },
     { label: 'ρ implicite SPX', value: rhoI != null ? rhoI.toFixed(2) : '···', accent: 'var(--accent)' },
-    { label: 'Prime ρ', value: prime != null ? (prime >= 0 ? '+' : '') + prime : '···', unit: prime != null ? 'pts' : '', accent: prime != null && prime > 0 ? 'var(--pos)' : 'var(--neg)' },
+    { label: 'Prime ρ', value: prime != null ? (prime >= 0 ? '+' : '') + prime : '···', unit: prime != null ? 'pts' : '', accent: prime != null ? window.DXPremium.verdict(prime).color : 'var(--text-muted)' },
     { label: 'HV 30j SPX', value: hv30d != null ? hv30d.toFixed(1) : '···', unit: '%', accent: 'var(--info)', hint: 'Yahoo Finance' },
-    { label: 'Signal global', value: signal, accent: sigAccent },
+    { label: 'Signal global SPX', value: signal.verdict === 'En cours' ? '···' : signal.verdict, accent: signal.tone, hint: signal.msg },
   ];
 
   // Opportunités : les 5 indices, classés par attractivité.
@@ -235,17 +237,21 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
     const snap = (window.DXStore?.getIndexData(ix.symbol) || {}).snap || null;
     return { idx: ix.symbol, dte: 30, iv: snap?.iv_est ?? null, score: avgScore, prime: (oppRho[ix.symbol] || {}).prime ?? null, na: noAnchor(ix.symbol) };
   }).sort((a, b) => (b.score || 0) - (a.score || 0));
+  // En ALT, ce score n'est qu'un CLASSEMENT des indices entre eux : le premier obtient toujours 90. Affiché en
+  // rang, sinon le meilleur du lot s'annonce « FORT » à côté d'une prime négative.
+  const nRanked = altIdxScore ? opportunities.filter(o => o.score != null).length : 0;
 
   // Stratégies réellement construites (Builder / Construction)
   const builtStrats = (window.DXApi && DXApi.localStrategies)
     ? DXApi.localStrategies(lists).map(s => ({ s, m: DXApi.strategyMetrics(s) }))
     : [];
+  const activeStrats = builtStrats.filter(r => !r.m.expired), nExpired = builtStrats.length - activeStrats.length;
 
   // Alertes dérivées : stratégies à surveiller + marché
   const alerts = [];
   builtStrats.forEach(r => { if (r.m.alert) alerts.push({ t: (r.s.index || 'SPX') + ' · ' + r.m.alert, tone: r.m.status === 'risque' ? 'var(--neg)' : 'var(--warn)' }); });
   if (prime != null && prime < 0) alerts.push({ t: 'SPX · prime de corrélation négative', tone: 'var(--neg)' });
-  if (!alerts.length) alerts.push({ t: builtStrats.length ? 'Aucune alerte sur vos stratégies' : 'Aucune stratégie suivie pour l\'instant', tone: 'var(--pos)' });
+  if (!alerts.length) alerts.push({ t: activeStrats.length ? 'Aucune alerte sur vos stratégies' : 'Aucune stratégie en cours', tone: 'var(--pos)' });
 
   const fmtS = n => window.DXMoney ? window.DXMoney.value(n) : ((n >= 0 ? '+' : '−') + Math.abs(Math.round(n)).toLocaleString('fr-FR'));
   const dxSym = () => window.DXMoney ? window.DXMoney.symbol() : '$';
@@ -315,19 +321,20 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
           <table style={{ width: '100%', borderCollapse: 'collapse', font: 'var(--type-body-sm)' }}>
             <thead>
               <tr style={{ background: 'var(--bg-elevated)' }}>
-                {['Indice', 'Maturité', 'Prime ρ', 'IV 30 j', 'Score', ''].map((h, i) => (
+                {['Indice', 'Maturité', 'Prime ρ', 'IV 30 j', altIdxScore ? 'Rang' : 'Score', ''].map((h, i) => (
                   <th key={h + i} style={{ textAlign: i > 0 && i < 5 ? 'right' : 'left', font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)', padding: '10px 16px', borderBottom: '1px solid var(--border)' }}>{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {opportunities.map((o) => (
+              {opportunities.map((o, rank) => (
                 <tr key={o.idx} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                   <td style={{ padding: '12px 16px', font: 'var(--type-ticker)', color: 'var(--text)' }}>{o.idx}</td>
                   <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }} title="Échéance de référence pour comparer les indices">{o.dte}j réf.</td>
                   <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data)', color: o.prime == null ? 'var(--text-dim)' : o.prime >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{o.prime == null ? (o.na ? <span title="Corrélation implicite non mesurable : composants sans options accessibles">n.d.</span> : '···') : (o.prime >= 0 ? '+' : '') + o.prime + ' pts'}</td>
                   <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }}>{o.iv == null ? '···' : o.iv.toFixed(1) + ' %'}</td>
-                  <td style={{ padding: '12px 16px', textAlign: 'right' }}><window.ScorePill score={o.score} label /></td>
+                  <td style={{ padding: '12px 16px', textAlign: 'right' }}>{!altIdxScore ? <window.ScorePill score={o.score} label /> : o.score == null ? '···'
+                    : <span title="Classement relatif des indices par volatilité propre moyenne de leurs titres, nette du coût d'exécution. Il ne dit pas si le moment est bon : c'est le rôle de la prime." style={{ font: 'var(--type-data)', color: 'var(--text)' }}>{rank + 1}<span style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}> / {nRanked}</span></span>}</td>
                   <td style={{ padding: '12px 16px', textAlign: 'right' }}>
                     <button onClick={() => onNav('index-detail', { symbol: o.idx })}
                       style={{ font: '600 11px/1 var(--font-sans)', padding: '6px 12px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>Analyser</button>
@@ -344,7 +351,7 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
         <section>
           <h2 style={{ font: 'var(--type-h2)', letterSpacing: 'var(--track-snug)', color: 'var(--text)', margin: '0 0 14px' }}>Stratégies suivies</h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {builtStrats.length ? builtStrats.slice(0, 4).map((r) => (
+            {activeStrats.length ? activeStrats.slice(0, 4).map((r) => (
               <div key={r.s.listId} onClick={() => onNav('monitor')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: '14px 16px', cursor: 'pointer' }}>
                 <div>
                   <div style={{ font: 'var(--type-title)', color: 'var(--text)' }}>{r.m.name}</div>
@@ -357,7 +364,7 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
               </div>
             )) : (
               <div style={{ padding: '22px 18px', textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body-sm)', background: 'var(--bg-card)', border: '1px dashed var(--border)', borderRadius: 'var(--radius-lg)' }}>
-                Aucune stratégie construite — lancez le <strong style={{ color: 'var(--text-soft)' }}>Strategy Builder</strong> pour en suivre une ici.
+                {nExpired ? `Aucune stratégie en cours (${nExpired} expirée${nExpired > 1 ? 's' : ''})` : 'Aucune stratégie construite'} — lancez le <strong style={{ color: 'var(--text-soft)' }}>Strategy Builder</strong> pour en suivre une ici.
               </div>
             )}
             <button onClick={() => onNav('monitor')}

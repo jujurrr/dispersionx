@@ -537,29 +537,19 @@
   function _strategiesPoke() {
     try { window.dispatchEvent(new CustomEvent('dx-strategies-changed')); } catch {}
   }
-  // Métriques dérivées d'une stratégie sauvegardée (DTE restant, état, alerte).
+  // Métriques dérivées d'une stratégie sauvegardée (jours restants, état, alerte).
   function strategyMetrics(s) {
     const p = s.portfolio || {};
-    const built = s.builtAt ? new Date(s.builtAt) : null;
-    const T0 = Math.max(1, s.duration || 30);
-    // DTE restant : compté par rapport à une échéance FIXE (la vraie date
-    // d'expiration `expiry`, sinon reconstruite depuis builtAt + durée). Le
-    // décompte est donc VIVANT — il diminue chaque jour, jamais figé à la
-    // valeur de création. dteTo tolère un ISO datetime et ne renvoie pas de NaN.
-    let expIso = s.expiry ? String(s.expiry).slice(0, 10) : null;
-    if (!expIso && built && !isNaN(built)) expIso = new Date(built.getTime() + T0 * 86400000).toISOString().slice(0, 10);
-    const dteFromExp = expIso && window.DXExpiry ? window.DXExpiry.dteTo(expIso) : null;
-    const ageDays = (built && !isNaN(built)) ? Math.max(0, Math.floor((Date.now() - built.getTime()) / 86400000)) : null;
-    const dte = (dteFromExp != null) ? dteFromExp : Math.max(0, T0 - (ageDays || 0));
-    const daysSince = (ageDays != null) ? ageDays : Math.max(0, T0 - dte);
+    const { expiry, expired, left: dte, total: T0, age: daysSince } = window.DXExpiry.clockOf(s);
     // Avancée du temps : pour un straddle ATM, vega ∝ √T et theta ∝ 1/√T.
     // Les grecs stockés (à la construction) sont ramenés au DTE restant pour
-    // que le suivi reflète la position d'aujourd'hui, pas celle de J0.
-    const k  = Math.sqrt(Math.max(1, dte) / T0);
-    const netVega = Math.round((p.netVega || 0) * k);
-    const netTheta = Math.round((p.netTheta || 0) / k);
+    // que le suivi reflète la position d'aujourd'hui, pas celle de J0. Échue,
+    // elle n'a plus aucun grec : elle ne doit pas peser dans les totaux.
+    const k  = Math.sqrt(Math.max(1, dte) / T0), alive = expired ? 0 : 1;
+    const netVega = Math.round((p.netVega || 0) * k * alive);
+    const netTheta = Math.round((p.netTheta || 0) / k * alive);
     const netPremium = Math.round(p.netPremium || 0);   // prime d'entrée — figée
-    const netDelta = Math.round((p.netDelta != null ? p.netDelta : (p.netDeltaRaw || 0)) * k);
+    const netDelta = Math.round((p.netDelta != null ? p.netDelta : (p.netDeltaRaw || 0)) * k * alive);
     /* ── Santé : contrôler le grec que la STRUCTURE prétend neutraliser ──────
        Les 4 structures de dimensionnement neutralisent chacune un grec différent,
        et laissent les autres LIBRES par choix (cf. Construction : « ça change
@@ -602,7 +592,8 @@
     }
 
     let status = 'sain', alert = null;
-    if (dte <= 7) { status = 'risque'; alert = 'Theta critique · ' + dte + ' DTE'; }
+    if (expired) status = 'expirée';   // terminée : rien à surveiller
+    else if (dte <= 7) { status = 'risque'; alert = 'Theta critique · ' + dte + ' DTE'; }
     else {
       const st = structuralAlert();
       if (st)                   { status = 'surveiller'; alert = st; }
@@ -613,9 +604,9 @@
     // Libellé : le nom de la stratégie (propre ou hérité de la liste) porte l'identité ;
     // l'indice/durée restent en préfixe technique lisible.
     const label = strategyName(s, s.listName);
-    return { dte, daysSince, netVega, netTheta, netPremium, netDelta, status, alert, nComp,
+    return { dte, daysSince, expiry, expired, total: T0, netVega, netTheta, netPremium, netDelta, status, alert, nComp,
       sizing, neutralised: target,   // structure et grec neutralisé — source unique pour les écrans
-      name: idxLabel + ' ' + (s.duration || 30) + 'j · dispersion' + (label ? ' · ' + label : '') };
+      name: idxLabel + ' ' + T0 + 'j · dispersion' + (label ? ' · ' + label : '') };
   }
 
   /* ── Volatility (par ticker ou batch) ───────────────────────── */
@@ -668,11 +659,22 @@
     catch { return { success: true, group_name: g }; }
   }
 
+  // P&L affiché d'une reprise ou d'un relevé : couverture estimée au fil des jours comprise. Même base
+  // partout — la liste ignorait cette couverture et annonçait un autre total que la fiche.
+  const _pnlOf = (v) => (v ? v.total_pnl_dyn ?? v.total_pnl ?? null : null);
+  /* Relevés exploitables d'une position. Après l'échéance, seul son règlement (`final`) compte : ceux
+     que l'ancien suivi prenait ensuite continuaient de suivre les cours. */
+  function _snapsOf(p) {
+    const end = window.DXExpiry.closeTime(window.DXExpiry.clockOf(p.strategy).expiry);
+    return (p.snapshots || []).filter(x => x && (x.final || !(Date.parse(x.taken_at) > end)));
+  }
+  const _lastMtm = (snaps) => (snaps || []).filter(x => x && x.mtm && typeof _pnlOf(x) === 'number').pop() || null;
+
   // Ligne de liste (MonitorList) dérivée d'un objet position BRUT — même forme
   // que la position vienne du store local (dx-positions) ou du cloud (Supabase).
   function _positionRow(p) {
     const s = p.strategy || {};
-    const m = strategyMetrics(s);
+    const m = strategyMetrics(s), last = _lastMtm(_snapsOf(p));
     const port = s.portfolio || {};
     // Base des % du hub : prime brute engagée à l'entrée (Σ primes de straddle).
     const grossPrem = Math.abs(port.idxPrem || 0) + (s.components || []).reduce((a, c) => a + Math.abs(c.premium || 0), 0);
@@ -683,7 +685,7 @@
       committed_at: p.committed_at, n_snapshots: (p.snapshots || []).length,
       // `pnl` reste null (pas de reprise live par carte) ; `last_pnl` = dernier P&L
       // mark-to-market déjà persisté (snapshots), pour afficher $ + % sans réseau.
-      pnl: null, last_pnl: _lastMtmPnl(p.snapshots), entry_prem_gross: grossPrem > 0 ? Math.round(grossPrem) : null, dte: m.dte,
+      pnl: null, last_pnl: _pnlOf(last), expired: m.expired, expiry: m.expiry, final: !!(last && last.final), entry_prem_gross: grossPrem > 0 ? Math.round(grossPrem) : null, dte: m.dte,
     };
   }
   // Détail (PositionDetail) dérivé d'un objet position BRUT. Suivi THÉORIQUE :
@@ -701,20 +703,18 @@
     // Dernier snapshot mark-to-market (rempli par le cron ou le bouton Snapshot).
     // S'il existe, le P&L et les grecs affichés reflètent le MARCHÉ RÉEL (spot +
     // IV réels) plutôt que la seule projection √T.
-    const snaps = p.snapshots || [];
-    let mtm = null;
-    for (let i = snaps.length - 1; i >= 0; i--) { if (snaps[i] && snaps[i].mtm) { mtm = snaps[i]; break; } }
-    const hasMtm = !!(mtm && typeof mtm.total_pnl === 'number');
+    const snaps = _snapsOf(p), mtm = _lastMtm(snaps), hasMtm = !!mtm;
     const curVega  = hasMtm && mtm.net_vega  != null ? mtm.net_vega  : m.netVega;
     const curTheta = hasMtm && mtm.net_theta != null ? mtm.net_theta : m.netTheta;
     return {
       theoretical: !hasMtm,   // bannière « théorique » seulement sans reprise réelle
       strategy: s,            // stratégie brute → permet la reprise LIVE à l'ouverture
-      last_mtm_pnl: hasMtm ? mtm.total_pnl : null,
-      mtm: hasMtm ? { total_pnl: mtm.total_pnl, daily_pnl: mtm.daily_pnl, coverage: mtm.coverage, asof: mtm.taken_at, dte: mtm.dte } : null,
+      expired: m.expired, expiry: m.expiry, final: hasMtm && !!mtm.final,
+      last_mtm_pnl: _pnlOf(mtm),
+      mtm: hasMtm ? { total_pnl: _pnlOf(mtm), daily_pnl: mtm.daily_pnl, coverage: mtm.coverage, asof: mtm.taken_at, dte: mtm.dte } : null,
       position: { id: p.id, name: p.name || m.name, index_symbol: s.index || 'SPX', strategy_type: 'dispersion', status: p.status, committed_at: p.committed_at, list_id: p.list_id },
       monitoring: {
-        total_pnl: hasMtm ? mtm.total_pnl : null,
+        total_pnl: _pnlOf(mtm),
         daily_pnl: hasMtm ? mtm.daily_pnl : null,
         exit_cost_estimate: null, net_pnl_after_exit: null,
         n_legs_priced: hasMtm && mtm.coverage ? mtm.coverage.priced : 0,
@@ -800,27 +800,21 @@
     try { return await _get('/monitor/position/' + cid); }
     catch { return _positionDetail(_loadPositions().find(x => x.id === cid)); }
   }
-  // Dernier P&L mark-to-market déjà enregistré (pour le P&L quotidien).
-  function _lastMtmPnl(snaps) {
-    for (let i = (snaps || []).length - 1; i >= 0; i--) {
-      if (snaps[i] && snaps[i].mtm && typeof snaps[i].total_pnl === 'number') return snaps[i].total_pnl;
-    }
-    return null;
-  }
   // Construit un snapshot pour une stratégie : tente une reprise RÉELLE au marché
   // (spot + IV réels via /api/monitor/reprice) ; à défaut, repli THÉORIQUE (√T,
   // sans P&L de marché) — jamais de P&L inventé.
   async function _buildSnapshot(strategy, prevSnaps) {
     try {
       const v = await _postRetry('/monitor/reprice', { strategy }, { retries: 1, timeoutMs: 15000 });
-      if (v && typeof v.total_pnl === 'number') {
-        const prev = _lastMtmPnl(prevSnaps);
+      const pnl = _pnlOf(v);
+      if (typeof pnl === 'number') {
+        const prev = _pnlOf(_lastMtm(prevSnaps));
         return {
           taken_at: v.asof || new Date().toISOString(),
-          total_pnl: v.total_pnl,
-          daily_pnl: prev == null ? null : Math.round((v.total_pnl - prev) * 100) / 100,
+          total_pnl: v.total_pnl, total_pnl_dyn: v.total_pnl_dyn,
+          daily_pnl: prev == null ? null : Math.round((pnl - prev) * 100) / 100,
           net_vega: v.net_vega, net_theta: v.net_theta, dte: v.dte,
-          coverage: v.coverage, mtm: true,
+          coverage: v.coverage, mtm: true, ...(v.final ? { final: true } : null),
         };
       }
     } catch { /* repli théorique ci-dessous */ }
@@ -840,7 +834,7 @@
       const snap = await _buildSnapshot(p.strategy || {}, p.snapshots);
       (p.snapshots = p.snapshots || []).push(snap);
       _savePositions(arr);
-      return { success: true, local: true, total_pnl: snap.total_pnl };
+      return { success: true, local: true, total_pnl: _pnlOf(snap) };
     }
     const c = _cloud();
     if (c && c.positions) {
@@ -848,11 +842,24 @@
         const p = await c.positions.get(cid);
         const snap = await _buildSnapshot(p.strategy || {}, p.snapshots);
         await c.positions.addSnapshot(cid, snap);
-        return { success: true, total_pnl: snap.total_pnl };
+        return { success: true, total_pnl: _pnlOf(snap) };
       } catch (e) { console.warn('cloud snapshotPosition', e); }
     }
     try { return await _post('/monitor/position/' + cid + '/snapshot', {}); }
     catch { return { success: true }; }
+  }
+  /* Position échue : son règlement (clôture du jour d'échéance) est calculé puis enregistré UNE fois.
+     Renvoie sa ligne à jour, ou null si rien n'a été écrit : déjà réglée, clôture pas encore
+     définitive ou introuvable. */
+  async function settlePosition(cid) {
+    const c = _cloud(), arr = _isLocalPos(cid) ? _loadPositions() : null;
+    const p = arr ? arr.find(x => x.id === cid) : c && c.positions ? await c.positions.get(cid) : null;
+    if (!p || (p.snapshots || []).some(x => x && x.final)) return null;
+    const snap = await _buildSnapshot(p.strategy || {}, _snapsOf(p));
+    if (!snap.final) return null;
+    p.snapshots = [...(p.snapshots || []), snap];
+    if (arr) _savePositions(arr); else await c.positions.addSnapshot(cid, snap);
+    return _positionRow(p);
   }
   async function closePosition(cid) {
     if (_isLocalPos(cid)) {
@@ -893,7 +900,7 @@
     strategyName, renameStrategy, setStrategyGroup,
     previousStrategy, restoreStrategy,
     commitPosition,
-    getPositions, getPosition, snapshotPosition, closePosition, deletePosition, reprice, renamePosition,
+    getPositions, getPosition, snapshotPosition, settlePosition, closePosition, deletePosition, reprice, renamePosition,
     setPositionGroup,
   };
 

@@ -1,9 +1,8 @@
-// Fonctions PURES de la reprise mark-to-market (pas d'appel réseau) :
-// facteur de straddle ATM, IV d'entrée implicite, DTE restant, et P&L par jambe
-// via un marché injecté (getMarket mocké).
+// Fonctions PURES de la reprise mark-to-market (pas d'appel réseau) : IV d'entrée implicite,
+// compaction de l'historique et P&L par jambe, avec un marché injecté { quote, closes }.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { straddleFactor, impliedEntryIv, remainingDte, repriceStrategy, compactSnapshots, BRENNER } from '../api/_lib/reprice.js';
+import { impliedEntryIv, repriceStrategy, compactSnapshots, BRENNER } from '../api/_lib/reprice.js';
 import { bsStraddle, normCdf } from '../api/_lib/bs.js';
 
 test('bsStraddle : ATM delta ~0, gamma/vega > 0, ITM delta > 0, OTM delta < 0', () => {
@@ -18,28 +17,15 @@ test('bsStraddle : ATM delta ~0, gamma/vega > 0, ITM delta > 0, OTM delta < 0', 
   assert.ok(Math.abs(normCdf(0) - 0.5) < 1e-6);
 });
 
-test('straddleFactor : produit spot × IV × √temps quand couvert', () => {
-  // spot +10 %, IV ×1.2, temps inchangé → 1.1 × 1.2 = 1.32
-  const f = straddleFactor({ spotNow: 110, spotEntry: 100, ivNow: 24, ivEntry: 20, dteNow: 30, dteEntry: 30, covered: true });
-  assert.ok(Math.abs(f - 1.32) < 1e-9);
-});
-
-test('straddleFactor : non couvert → seulement la décroissance temporelle (√T)', () => {
-  // moitié du temps restant → √(15/30) ≈ 0.7071, indépendant de spot/IV
-  const f = straddleFactor({ spotNow: 200, spotEntry: 100, ivNow: 99, ivEntry: 20, dteNow: 15, dteEntry: 30, covered: false });
-  assert.ok(Math.abs(f - Math.sqrt(0.5)) < 1e-9);
-});
+// Marché figé : cours et IV par titre ; clôtures datées si le test en a besoin.
+const at = (quotes, closes = {}) => ({ quote: async (sym) => quotes[sym] || null, closes: async (sym) => closes[sym] || null });
+const day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
 
 test('impliedEntryIv : inverse de Brenner (P ≈ 0.8·S·σ·√T·100·qty)', () => {
   const S = 5000, ivPct = 20, dteYears = 30 / 365, qty = 1;
   const prem = BRENNER * S * (ivPct / 100) * Math.sqrt(dteYears) * 100 * qty;
   const iv = impliedEntryIv(prem, S, dteYears, qty);
   assert.ok(Math.abs(iv - ivPct) < 1e-6);
-});
-
-test('remainingDte : repli durée − jours écoulés sans échéance', () => {
-  const built = new Date(Date.now() - 10 * 86400000).toISOString();
-  assert.equal(remainingDte({ duration: 30, builtAt: built }), 20);
 });
 
 test('compactSnapshots : tout le jour courant + 1 clôture par jour antérieur', () => {
@@ -82,7 +68,7 @@ test('repriceStrategy : P&L signé par jambe + couverture partielle', async () =
     SPY:  { spot: 500, iv: 22 },
     AAPL: { spot: 200, iv: 33 },
   };
-  const getMarket = async (sym) => market[sym] || null;
+  const getMarket = at(market);
 
   const v = await repriceStrategy(strategy, getMarket);
 
@@ -113,7 +99,7 @@ test('repriceStrategy : delta $ DÉRIVE avec le spot (Black-Scholes) + P&L couve
     components: [{ ticker: 'AAPL', price: 200, iv: 30, premium: 6000, nContracts: 3, hedgeShares: -150 }],
   };
   // SPY inchangé ; AAPL spot +5 % (IV inchangée).
-  const getMarket = async (sym) => ({ SPY: { spot: 500, iv: 20 }, AAPL: { spot: 210, iv: 30 } }[sym] || null);
+  const getMarket = at({ SPY: { spot: 500, iv: 20 }, AAPL: { spot: 210, iv: 30 } });
   const v = await repriceStrategy(strategy, getMarket);
 
   // Grecs calculés en BS (nombres, plus jamais « — »).
@@ -128,24 +114,27 @@ test('repriceStrategy : delta $ DÉRIVE avec le spot (Black-Scholes) + P&L couve
   assert.ok(Math.abs(v.total_pnl - (v.straddle_pnl + v.hedge_pnl)) < 1);
 });
 
-test('repriceStrategy : hedge_pnl_dyn (dynamique) capte la dérive du delta, pas la couverture d\'entrée figée', async () => {
+test('repriceStrategy : hedge_pnl_dyn suit le rééquilibrage de chaque soir, pas la couverture d\'entrée figée', async () => {
   const strategy = {
-    index: 'SPX', indexEtf: 'SPY', indexPrice: 500, nIndex: 1, duration: 30,
-    builtAt: new Date().toISOString(), deltaHedge: 'legs',
+    index: 'SPX', indexEtf: 'SPY', indexPrice: 500, nIndex: 1, duration: 40, expiry: day(-30),
+    builtAt: new Date(Date.now() - 10 * 86400000).toISOString(), deltaHedge: 'legs',
     portfolio: { idxPrem: 20000, idxIV: 20 },
     // Couverture d'ENTRÉE minuscule (−3 actions) : la dispersion part quasi delta-neutre.
     components: [{ ticker: 'AAPL', price: 200, iv: 30, premium: 6000, nContracts: 5, hedgeShares: -3 }],
   };
-  // AAPL +10 % → le straddle long gagne beaucoup de delta + : il aurait fallu vendre BIEN plus.
-  const getMarket = async (sym) => ({ SPY: { spot: 500, iv: 20 }, AAPL: { spot: 220, iv: 30 } }[sym] || null);
-  const v = await repriceStrategy(strategy, getMarket);
-  // Statique = couverture d'entrée figée : −3 × (220−200) = −60.
-  assert.ok(Math.abs(v.hedge_pnl - (-60)) < 2, `hedge statique ${v.hedge_pnl}`);
-  // Dynamique = rééquilibré à neutre : magnitude bien plus grande (le delta a dérivé).
-  assert.equal(typeof v.hedge_pnl_dyn, 'number');
-  assert.ok(Math.abs(v.hedge_pnl_dyn) > Math.abs(v.hedge_pnl) * 2, `dyn ${v.hedge_pnl_dyn} doit dépasser le statique ${v.hedge_pnl}`);
-  assert.ok(v.hedge_pnl_dyn < 0, `couverture short qui grossit pendant la hausse → perte (${v.hedge_pnl_dyn})`);
-  assert.ok(Math.abs(v.total_pnl_dyn - (v.straddle_pnl + v.hedge_pnl_dyn)) < 1, 'total_pnl_dyn = straddle + hedge dynamique');
+  // AAPL monte de 2 $ par jour, 200 → 220 : le straddle long gagne du delta, il aurait fallu vendre BIEN plus.
+  const path = (f) => Array.from({ length: 11 }, (_, i) => ({ d: day(10 - i), c: f(i) }));
+  const quotes = { SPY: { spot: 500, iv: 20 }, AAPL: { spot: 220, iv: 30 } };
+  const v = await repriceStrategy(strategy, at(quotes, { SPY: path(() => 500), AAPL: path(i => 200 + 2 * i) }));
+  assert.ok(Math.abs(v.hedge_pnl - (-60)) < 2, `hedge statique : −3 × 20 $, obtenu ${v.hedge_pnl}`);
+  assert.ok(v.hedge_pnl_dyn < -120, `couverture vendeuse qui grossit pendant la hausse → perte bien plus grande (${v.hedge_pnl_dyn})`);
+  assert.ok(Math.abs(v.total_pnl_dyn - (v.straddle_pnl + v.hedge_pnl_dyn)) < 0.02);
+  // Aller-retour : l'ancienne droite entre les deux extrémités donnait 0 ; en vrai, chaque remise à neutre a coûté.
+  const back = await repriceStrategy(strategy, at({ ...quotes, AAPL: { spot: 200, iv: 30 } }, { SPY: path(() => 500), AAPL: path(i => 200 + 4 * Math.min(i, 10 - i)) }));
+  assert.ok(back.hedge_pnl_dyn > 100, `acheter bas, vendre haut : un straddle acheté gagne sur l'aller-retour (${back.hedge_pnl_dyn})`);
+  // Sans clôtures, aucune estimation : l'écran retombe sur la couverture d'entrée.
+  const blind = await repriceStrategy(strategy, at(quotes));
+  assert.deepEqual([blind.hedge_pnl_dyn, blind.total_pnl_dyn], [null, null]);
 });
 
 test('repriceStrategy : rééquilibrage delta (mode indice) — vendre si delta + ', async () => {
@@ -156,7 +145,7 @@ test('repriceStrategy : rééquilibrage delta (mode indice) — vendre si delta 
     components: [{ ticker: 'AAPL', price: 200, iv: 30, premium: 6000, nContracts: 3 }],
   };
   // AAPL +10 % → le straddle long gagne beaucoup de delta + → position nette longue delta.
-  const getMarket = async (sym) => ({ SPY: { spot: 500, iv: 20 }, AAPL: { spot: 220, iv: 30 } }[sym] || null);
+  const getMarket = at({ SPY: { spot: 500, iv: 20 }, AAPL: { spot: 220, iv: 30 } });
   const v = await repriceStrategy(strategy, getMarket);
   assert.equal(v.rebalance.mode, 'index');
   assert.equal(v.rebalance.symbol, 'SPY');
@@ -173,7 +162,7 @@ test('repriceStrategy : rééquilibrage delta (mode composants) — une ligne pa
     portfolio: { idxPrem: 20000, idxIV: 20 },
     components: [{ ticker: 'AAPL', price: 200, iv: 30, premium: 6000, nContracts: 3, hedgeShares: 0 }],
   };
-  const getMarket = async (sym) => ({ SPY: { spot: 500, iv: 20 }, AAPL: { spot: 220, iv: 30 } }[sym] || null);
+  const getMarket = at({ SPY: { spot: 500, iv: 20 }, AAPL: { spot: 220, iv: 30 } });
   const v = await repriceStrategy(strategy, getMarket);
   assert.equal(v.rebalance.mode, 'legs');
   const aapl = v.rebalance.legs.find(l => l.symbol === 'AAPL');
@@ -188,7 +177,7 @@ test('repriceStrategy : grecs BS calculés même sans netGamma stocké', async (
     portfolio: { idxPrem: 20000, idxIV: 20 },   // pas de netVega/netGamma stockés
     components: [{ ticker: 'AAPL', price: 200, iv: 30, premium: 6000, nContracts: 3 }],
   };
-  const getMarket = async (sym) => ({ SPY: { spot: 500, iv: 20 }, AAPL: { spot: 200, iv: 30 } }[sym] || null);
+  const getMarket = at({ SPY: { spot: 500, iv: 20 }, AAPL: { spot: 200, iv: 30 } });
   const v = await repriceStrategy(strategy, getMarket);
   // Les grecs viennent de BS → toujours des nombres, pas du portfolio stocké.
   assert.equal(typeof v.greeks.entry.gamma, 'number');
@@ -208,7 +197,7 @@ test('repriceStrategy : jambe indice NON mise à l’échelle proxy (régression
     portfolio: { idxPrem: 60000, idxIV: 18, netVega: 0, netTheta: 0 },
     components: [{ ticker: 'AAPL', price: 200, iv: 30, premium: 6000, nContracts: 1 }],
   };
-  const getMarket = async (sym) => ({ SPY: { spot: 550, iv: 18 }, AAPL: { spot: 200, iv: 30 } }[sym] || null);
+  const getMarket = at({ SPY: { spot: 550, iv: 18 }, AAPL: { spot: 200, iv: 30 } });
   const v = await repriceStrategy(strategy, getMarket);
   const idx = v.legs.find(l => l.role === 'index');
   assert.ok(idx.covered);

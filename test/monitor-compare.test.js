@@ -8,6 +8,8 @@ import { transformSync } from '@babel/core';
 import { JSDOM } from 'jsdom';
 import React from 'react';
 import vm from 'node:vm';
+import '../js/lib/market-hours.js';
+import '../js/lib/expiry.js';   // le VRAI décompte des jours : une imitation masquait le jour de trop
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 global.window = dom.window;
@@ -47,7 +49,7 @@ function loadMonitor() {
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
     CustomEvent: class { constructor(t) { this.type = t; } },
     DispersionXDesignSystem_cb86be: DS,
-    DXExpiry: { dteTo: iso => Math.ceil((new Date(iso + 'T00:00:00').getTime() - Date.now()) / 86400000), fmtExpiry: d => d },
+    DXExpiry: globalThis.DXExpiry,
     DXRisk: { VEGA_NEUTRAL: 60, VEGA_ALERT: 250, CONTRACT: 100 },
   };
   win.window = win;

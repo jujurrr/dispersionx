@@ -11,14 +11,15 @@ import { allow, tooMany } from '../_lib/ratelimit.js';
 // échouait dans certaines régions (→ 502 → estimation 128).
 import { fetchSeriesSmart, ivBundle, estimateIv } from '../_lib/market-data.js';
 import { kvCacheGet, kvCacheSet } from '../_lib/iv-cache.js';
-import { recordIv, ivRankFromHistory } from '../_lib/iv-history.js';
-import { IV_RANK_TABLE } from '../_lib/iv-rank-data.js';
+import { recordIv, ivRank52 } from '../_lib/iv-history.js';
 import { recordSignal } from '../_lib/signal-history.js';
 import { alignedReturns, pearson, betaOf } from '../_lib/dispersion-math.js';
 import { bsStraddle } from '../_lib/bs.js';
 import { fetchUsdEur, isEuroTicker } from '../_lib/fx.js';
 import '../../js/lib/corr-cost-data.js';   // → globalThis.DXCostComp : spreads médians mesurés 2022-2026
 import '../../js/lib/score-model.js';      // → globalThis.DXScoreModel : seuils, signal, texte par modèle
+
+const { dteTo } = globalThis.DXExpiry;   // chargé par market-data.js
 
 const RHO_IMPL_EST = 0.65;
 // ── Fenêtres SÉPARÉES par horizon (feuille de route #1) ──────────────────────
@@ -164,54 +165,20 @@ export default async (req) => {
   const ivSrc = ivOpt?.iv != null ? ivOpt.source : (ivMD != null ? 'marketdata' : 'estimated_from_hv');
   const ivStale = !!ivOpt?.stale;   // vraie IV, mais d'un jour antérieur (source momentanément injoignable)
 
-  // ── IV RANK — deux indicateurs (période de transition) ──────────────────────
-  //  • ESTIMÉ (HV) : rang de la vol RÉALISÉE actuelle (20 j) dans sa plage
-  //    réalisée sur ~1 an, min/max BRUTS. Proxy honnête tant qu'on n'a pas
-  //    d'historique d'IV — clairement affiché comme estimation.
-  //  • VRAI IV RANK (52 sem.) : dès qu'assez de snapshots d'IV réelle sont
-  //    accumulés (Supabase), formule standard broker. Pilote le score quand
-  //    l'historique est suffisant, sinon on retombe sur l'estimé.
+  // ── IV RANK ────────────────────────────────────────────────────────────────
+  //  • RÉEL : l'IV à 30 jours dans sa plage des 52 dernières semaines (iv-history.js). Toujours l'IV
+  //    à 30 JOURS, quelle que soit la durée affichée : un historique qui mélange des IV à 14, 30 et
+  //    60 jours range le titre au hasard (14 points d'écart médian mesuré).
+  //  • ESTIMÉ, sous six mois d'historique d'IV (Europe, titre récent) : rang de la vol RÉALISÉE (20 j)
+  //    dans sa plage sur un an. Il ne corrèle qu'à 0,38 avec le vrai rang → affiché comme estimation.
   const { hvMin: hvMinR, hvMax: hvMaxR, hvNow } = stockData;
   const estRank = hvMaxR > hvMinR ? Math.round(Math.max(0, Math.min(100, (hvNow - hvMinR) / (hvMaxR - hvMinR) * 100))) : 50;
-
-  // Enregistre le point d'IV du jour (si IV réelle du jour) puis lit le vrai rang 52 s.
-  // Non-bloquant : Supabase/table indispo → null → on garde l'estimé.
-  // Toujours l'IV à 30 JOURS, quelle que soit la durée affichée : un historique qui mélange des IV
-  // à 14, 30 et 60 jours range le titre au hasard (14 points d'écart médian mesuré).
   const iv30 = ivOpt?.iv30 ?? null;
-  if (iv30 != null && !ivStale) recordIv(sym, iv30).catch(() => {});
-  const trueRankRes = await ivRankFromHistory(sym, iv30).catch(() => null);
-  const TRUE_MIN_FOR_SCORE = 60;   // ≥ ~3 mois de snapshots pour piloter le score
-  const trueOk = !!(trueRankRes && !trueRankRes.insufficient && trueRankRes.n_days >= TRUE_MIN_FOR_SCORE);
-
-  // ── Rang sur la plage d'IV 52 s. MESURÉE (snapshot ThetaData 2022-2026) ──────────────────
-  // Deuxième meilleure source, entre `iv_history` (52 s. réellement glissantes, mais lente à se
-  // remplir) et le proxy HV. Ce proxy est mauvais : sur nos données il ne corrèle qu'à 0,38 avec
-  // le vrai rang et s'en écarte de 23 points en moyenne — or l'IV-rank pèse 20 % du score V1 et
-  // 60 % de la quality de V2. Ici on compare une IV réelle à une plage d'IV réelles.
-  // Conditions : IV du jour réelle (comparer une IV estimée à une plage réelle n'aurait aucun
-  // sens) et tenor le plus proche de la durée demandée. Mélange de sources vérifié sûr
-  // (ThetaData vs IBKR : corrélation 0,988, biais −0,6 pt de vol ; un biais constant décale min,
-  // max et le point du jour ensemble, donc ne déplace pas le rang).
-  const ivTab = IV_RANK_TABLE[sym];
-  const ivTi  = duration <= 45 ? 0 : duration <= 75 ? 1 : 2;      // tenors [30, 60, 90]
-  let snapRank = null;
-  if (ivTab && ivOpt?.iv != null && ivTab.mx[ivTi] > ivTab.mn[ivTi]) {
-    // (clampS est déclaré plus bas — const n'est pas hoisté, on borne à la main ici.)
-    snapRank = Math.round(Math.max(0, Math.min(100, (iv - ivTab.mn[ivTi]) / (ivTab.mx[ivTi] - ivTab.mn[ivTi]) * 100)));
-  }
-  const snapOk = snapRank != null;
-
-  const ivRank        = trueOk ? trueRankRes.rank : (snapOk ? snapRank : estRank);
-  const ivRankMethod  = trueOk ? 'true_iv' : (snapOk ? 'true_iv_snapshot' : 'hv_estimated');
-  const ivRankMin     = trueOk ? trueRankRes.min : (snapOk ? ivTab.mn[ivTi] : hvMinR);
-  const ivRankMax     = trueOk ? trueRankRes.max : (snapOk ? ivTab.mx[ivTi] : hvMaxR);
-  const ivHistoryDays = trueRankRes ? (trueRankRes.n_days || 0) : 0;
-  // Les deux premières méthodes rangent une VRAIE IV dans de VRAIES IV → même traitement en aval
-  // (notamment la décontamination earnings, qui n'a de sens que sur un rang d'IV implicite).
-  const ivRankIsTrue  = trueOk || snapOk;
-  // Percentile = part des jours où l'IV était plus basse. Il se compte, il ne se déduit pas du rang.
-  const ivPct  = trueOk ? trueRankRes.percentile : null;
+  if (iv30 != null && !ivStale) recordIv(sym, iv30).catch(() => {});   // relevé du jour, non bloquant
+  const range = await ivRank52(sym, iv30).catch(() => null);
+  const ivRankIsTrue = !!range && range.weeks >= 26;
+  const ivRank       = ivRankIsTrue ? range.rank : estRank;
+  const ivRankMethod = !ivRankIsTrue ? 'hv_estimated' : range.full ? 'true_iv' : 'true_iv_partial';
 
   const volPrem = iv - hv;   // information (IV vs HV) — n'entre PLUS dans le score
   // (le score composite est calculé plus bas, une fois evScore connu — modèle pondéré)
@@ -234,7 +201,7 @@ export default async (req) => {
   } else {
     const d = earnRes.date;
     earningsDate = d;
-    daysToEarnings = Math.max(0, Math.round((Date.parse(d + 'T12:00:00Z') - Date.now()) / 86400000));
+    daysToEarnings = dteTo(d);
     earningsInStrategy = daysToEarnings <= duration;
     if (earningsInStrategy) {
       // FAVORABLE : gap idiosyncratique dans la fenêtre. Pic quand l'earnings est
@@ -279,7 +246,7 @@ export default async (req) => {
   // liquidité (les noms illiquides ont souvent un prix élevé) → on ne l'utilise plus.
   // Repli neutre-bas si le titre n'a jamais été mesuré.
   const atmSpreadPct  = ivOpt?.greeks?.spreadPct > 0 ? ivOpt.greeks.spreadPct : null;
-  const histSpreadPct = globalThis.DXCostComp[sym]?.sp[ivTi] ?? null;
+  const histSpreadPct = globalThis.DXCostComp[sym]?.sp[duration <= 45 ? 0 : duration <= 75 ? 1 : 2] ?? null;   // tenors [30, 60, 90]
   const spreadPct     = atmSpreadPct ?? histSpreadPct;
   const liqScore      = spreadPct != null ? Math.round(clampS(100 - spreadPct * 3.5)) : 45;
 
@@ -380,7 +347,7 @@ export default async (req) => {
       `IV : ${!ivReal ? 'estimée (HV×1.15)' : ivSrc === 'marketdata' ? 'réelle MarketData' : `réelle Alpaca${ivStale ? ` (du ${String(ivOpt.asof).slice(0, 10)}, source momentanément injoignable)` : ''}`}`,
       `ρ implicite : ${implReal ? 'réelle du panier' : 'défaut 0.65'}`,
       `Spread options : ${spreadReal ? `réel, mesuré en séance le ${ivOpt.greeks.spreadOn}` : histSpreadPct != null ? 'médiane 2022-2026 (pas de mesure récente en séance)' : 'estimé'}`,
-      `IV Rank : ${ivRankMethod === 'true_iv' ? `réel (${ivHistoryDays} j)` : ivRankMethod === 'true_iv_snapshot' ? 'réel (plage 52 sem. mesurée)' : 'estimé (HV 1 an)'}`,
+      `IV Rank : ${ivRankIsTrue ? `réel (${range.full ? 52 : range.weeks} semaines)` : 'estimé (HV 1 an)'}`,
     ],
   };
 
@@ -438,16 +405,12 @@ export default async (req) => {
       last_price: Number(price.toFixed(2)), iv_source: ivSrc,
       earnings_in_strategy: earningsInStrategy, days_to_earnings: daysToEarnings, earnings_date: earningsDate,
       iv_rank: {
-        iv_rank: ivRank, iv_percentile: ivPct, iv_min: ivRankMin, iv_max: ivRankMax,
-        method: ivRankMethod, history_days: ivHistoryDays,
-        estimated_rank: estRank,
-        true_rank: (trueRankRes && !trueRankRes.insufficient) ? trueRankRes.rank : null,
-        true_days: trueRankRes ? (trueRankRes.n_days || 0) : 0,
-        note: ivRankMethod === 'true_iv'
-          ? `Vrai IV Rank sur ${ivHistoryDays} j d'historique d'IV réelle (52 sem.)`
-          : ivRankMethod === 'true_iv_snapshot'
-            ? `Vrai IV Rank : IV réelle du jour située dans sa plage 52 sem. mesurée (${ivRankMin} %–${ivRankMax} %). Plage figée — l'historique d'IV en cours d'accumulation prendra le relais${ivHistoryDays ? ` (${ivHistoryDays} j accumulés)` : ''}.`
-            : `IV Rank ESTIMÉ (vol réalisée sur ~1 an) — pas encore d'historique d'IV suffisant${ivHistoryDays ? ` : ${ivHistoryDays} j accumulés` : ''}`,
+        iv_rank: ivRank, iv_percentile: ivRankIsTrue ? range.percentile : null,
+        iv_min: ivRankIsTrue ? range.min : hvMinR, iv_max: ivRankIsTrue ? range.max : hvMaxR,
+        method: ivRankMethod, weeks: ivRankIsTrue ? (range.full ? 52 : range.weeks) : null, estimated_rank: estRank,
+        note: ivRankIsTrue
+          ? `IV à 30 jours dans sa plage des ${range.full ? 52 : range.weeks} dernières semaines, mesurée sur des options`
+          : `IV Rank ESTIMÉ (vol réalisée sur ~1 an) — historique d'IV trop court${range ? ` : ${range.weeks} semaines` : ''}`,
       },
       // Grecs du straddle pour UN CONTRAT (100 actions) : gamma en actions par $, vega en $ par point
       // d'IV, theta en $ par jour. Delta par action.

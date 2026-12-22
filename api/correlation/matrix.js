@@ -7,9 +7,9 @@
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
-import { fetchSeriesSmart } from '../_lib/market-data.js';
+import { fetchSeriesSmart, mapLimit } from '../_lib/market-data.js';
 import { returnsGrid, gridCorrelation, averagePairCorrelation } from '../_lib/dispersion-math.js';
-import { impliedCorrHistory, mapLimit } from '../_lib/implied-corr.js';
+import { impliedCorrHistory } from '../_lib/implied-corr.js';
 
 const r3 = x => Number(x.toFixed(3));
 

@@ -101,7 +101,7 @@ test('ρ implicite = ancre du scoring, ρ̂ réalisée = mesure du panier, prime
   assert.match(t, /ρ̂ réalisée: 0\.51/, 'la corrélation réalisée est celle mesurée sur le panier');
   // Prime = (0,24 − 0,51) × 100 = −27,0 pts → défavorable, et dit comme tel.
   assert.match(t, /Prime ρ: -27\.0 pts/);
-  assert.match(t, /DÉFAVORABLE/);
+  assert.match(t, /Défavorable — /);
   await unmount();
 });
 

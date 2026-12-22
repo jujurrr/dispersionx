@@ -13,6 +13,8 @@ import { transformSync } from '@babel/core';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import vm from 'node:vm';
+import '../js/lib/market-hours.js';
+import '../js/lib/expiry.js';   // le VRAI décompte des jours : une imitation masquait le jour de trop
 
 function loadBuilder() {
   const win = {
@@ -21,7 +23,7 @@ function loadBuilder() {
     // brouillon : sans ces méthodes, le stub casse là où le navigateur, lui,
     // les fournit toujours.
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
-    DXExpiry: { fmtExpiry: d => d, dteTo: () => 30 },
+    DXExpiry: globalThis.DXExpiry,
     DispersionXDesignSystem_cb86be: {
       Badge: ({ children }) => React.createElement('span', null, children),
       MetricCard: ({ label, value, hint }) => React.createElement('div', null, `${label}: ${value}`, hint),

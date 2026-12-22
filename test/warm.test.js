@@ -12,7 +12,7 @@ test('tout l’univers US passe en 11 exécutions, quelle que soit la cadence du
   const all = [...tour(1)].sort();
   for (const min of [2, 3, 5, 10, 15, 20, 30, 60]) assert.deepEqual([...tour(min)].sort(), all, `cadence ${min} min`);
   assert.ok(all.length > 450, `${all.length} titres`);
-  for (const t of ['AAPL', 'BRK.B', 'KO', 'ZS']) assert.ok(all.includes(t), t);
+  for (const t of ['AAPL', 'BRK.B', 'KO', 'SHOP']) assert.ok(all.includes(t), t);
 });
 
 test('les 5 indices à chaque passage, jamais de titre européen, des tranches de taille raisonnable', () => {

@@ -30,7 +30,7 @@ function dxLocalDateTime(iso) {
 function pnlSeries(snaps, unit) {
   const pts = (snaps || [])
     .filter(s => s && s.mtm && typeof s.total_pnl === 'number' && s.taken_at)
-    .map(s => ({ t: s.taken_at, v: (typeof s.total_pnl_dyn === 'number' ? s.total_pnl_dyn : s.total_pnl), ms: new Date(s.taken_at).getTime() }))
+    .map(s => ({ t: s.taken_at, v: s.total_pnl_dyn ?? s.total_pnl, ms: new Date(s.taken_at).getTime() }))
     .filter(p => isFinite(p.ms))
     .sort((a, b) => a.ms - b.ms);
   if (!pts.length) return [];
@@ -86,14 +86,15 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
 
   React.useEffect(() => { load(); }, [positionId]);
 
-  // Reprise live à chaque (re)chargement d'une position OUVERTE disposant d'une
-  // stratégie brute. Affichage seul : aucun snapshot n'est créé.
+  // Reprise live à chaque (re)chargement d'une position non fermée disposant d'une
+  // stratégie brute. Affichage seul : aucun snapshot n'est créé. Une position échue
+  // renvoie son règlement, enregistré une fois pour toutes s'il ne l'est pas encore.
   function refreshLive(strategy) {
     const s = strategy || (data && data.strategy);
     if (!s || !Array.isArray(s.components)) return Promise.resolve();
     setLiveLoading(true);
     return DXApi.reprice(s)
-      .then(v => { if (v && typeof v.total_pnl === 'number') setLive(v); })
+      .then(v => { if (v && (typeof v.total_pnl === 'number' || v.expired)) setLive(v); })
       .catch(() => {})
       .finally(() => setLiveLoading(false));
   }
@@ -101,7 +102,11 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
     setLive(null);
     const st = data && data.position && data.position.status;
     const open = st === 'open' || st === 'sain' || st === 'surveiller';
-    if (data && data.strategy && open) refreshLive(data.strategy);
+    if (!data || !data.strategy || !open) return;
+    if (!data.expired || data.final) { refreshLive(data.strategy); return; }
+    setLiveLoading(true);
+    DXApi.settlePosition(positionId).catch(() => null)
+      .then(row => (row ? DXApi.getPosition(positionId).then(d => setData(d || data)) : refreshLive(data.strategy)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
 
@@ -219,7 +224,8 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
   const m = data.monitoring || {};
   const cc = data.correlation_change;
   const snaps = data.snapshots || [];
-  const isOpen = pos.status === 'open' || pos.status === 'sain' || pos.status === 'surveiller';
+  const state = window.dxPosState({ status: pos.status, expired: data.expired }), isOpen = state === 'open', isExpired = state === 'expired';
+  const expiredTxt = window.DXExpiry.fmtExpiry(data.expiry);
   const cg = m.current_greeks || {};
   const eg = m.entry_greeks || {};
   const gc = m.greek_changes || {};
@@ -227,16 +233,16 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
   // Valeurs affichées : la reprise LIVE prime quand elle est disponible, sinon
   // le dernier snapshot mark-to-market persisté, sinon le suivi théorique.
   const liveOn = !!(live && typeof live.total_pnl === 'number');
-  // Position COUVERTE → total « rééquilibré à neutre » (estimé) : le hedge d'entrée figé
-  // sous-compte grossièrement la couverture réelle (cf. hedge_pnl_dyn). Sinon total brut.
-  const totalPnl = liveOn
-    ? ((live.delta_dollar && live.delta_dollar.hedged && typeof live.total_pnl_dyn === 'number') ? live.total_pnl_dyn : live.total_pnl)
-    : (m.total_pnl ?? pos.pnl ?? null);
+  // Total avec la couverture remise à neutre chaque soir (estimée) : celle d'entrée, figée, sous-compte
+  // grossièrement la vraie (cf. hedge_pnl_dyn). Sans couverture, les deux totaux sont égaux.
+  // Position échue : son règlement, ou rien — jamais un relevé d'avant l'échéance.
+  const totalPnl = liveOn ? live.total_pnl_dyn ?? live.total_pnl
+    : isExpired && !data.final ? null : (m.total_pnl ?? pos.pnl ?? null);
   const dailyPnl = liveOn
-    ? (data.last_mtm_pnl != null ? Math.round((live.total_pnl - data.last_mtm_pnl) * 100) / 100 : null)
+    ? (data.last_mtm_pnl != null ? Math.round((totalPnl - data.last_mtm_pnl) * 100) / 100 : null)
     : m.daily_pnl;
   const dteVal    = liveOn ? live.dte : (data.mtm ? data.mtm.dte : null);
-  const coverage  = liveOn ? live.coverage : (data.mtm ? data.mtm.coverage : null);
+  const coverage  = live ? live.coverage : (data.mtm ? data.mtm.coverage : null);
   const curVega   = liveOn && live.net_vega  != null ? live.net_vega  : cg.vega;
   const curTheta  = liveOn && live.net_theta != null ? live.net_theta : cg.theta;
   const asof      = liveOn ? live.asof : (data.mtm ? data.mtm.asof : null);
@@ -256,7 +262,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
   // Couverture AFFICHÉE : dynamique (rééquilibrée à neutre) si dispo, sinon statique d'entrée.
   const hedgeShown = hedgePnlDyn != null ? hedgePnlDyn : hedgePnl;
   const hedgeDyn = hedgePnlDyn != null && hedgePnl != null && Math.abs(hedgePnlDyn - hedgePnl) >= 50;
-  const hasGreeks = gEntry.vega != null || gEntry.theta != null || gEntry.gamma != null;
+  const hasGreeks = !isExpired && (gEntry.vega != null || gEntry.theta != null || gEntry.gamma != null);
 
   // Base des %  : prime brute engagée à l'entrée (Σ des primes de straddle). Constante
   // dans le temps → sert de dénominateur cohérent pour le total et l'historique.
@@ -268,10 +274,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
   const pctBase = grossPrem > 0 ? grossPrem : null;
 
   // Date d'expiration des options — affichée à côté du DTE (jours restants).
-  // Vraie `expiry` de la stratégie ; à défaut, reconstruite depuis aujourd'hui + DTE.
-  const expIso = strat.expiry ? String(strat.expiry).slice(0, 10)
-    : (dteVal != null ? new Date(Date.now() + dteVal * 86400000).toISOString().slice(0, 10) : null);
-  const expDateTxt = expIso && window.DXExpiry ? window.DXExpiry.fmtExpiry(expIso) : expIso;
+  const expDateTxt = expiredTxt;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
@@ -309,23 +312,23 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
             </div>
           )}
           <p style={{ font: 'var(--type-body)', color: 'var(--text-muted)', margin: 0 }}>
-            {pos.index_symbol || pos.idx} · {pos.strategy_type || 'dispersion'} · {isOpen ? 'Ouverte' : 'Fermée'}
+            {pos.index_symbol || pos.idx} · {pos.strategy_type || 'dispersion'} · {isOpen ? 'Ouverte' : isExpired ? `Expirée le ${expiredTxt}` : 'Fermée'}
             {(pos.committed_at || pos.opened) && ` · depuis le ${(pos.committed_at || pos.opened).slice(0, 10)}`}
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          {isOpen && data.strategy && (
-            <button onClick={() => refreshLive()} disabled={liveLoading} title="Recalculer au marché réel (différé 15 min)"
+          {(isOpen || (isExpired && !liveOn)) && data.strategy && (
+            <button onClick={() => refreshLive()} disabled={liveLoading} title={isExpired ? "Recalculer le règlement à la clôture du jour d'échéance" : 'Recalculer au marché réel (différé 15 min)'}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 6, font: '600 12px/1 var(--font-sans)', padding: '8px 14px', borderRadius: 'var(--radius)', border: `1px solid ${liveOn ? 'var(--pos)' : 'var(--border)'}`, background: liveOn ? 'var(--pos-soft)' : 'transparent', color: liveOn ? 'var(--pos-bright)' : 'var(--text-soft)', cursor: liveLoading ? 'default' : 'pointer' }}>
               <span style={{ width: 7, height: 7, borderRadius: '50%', background: liveLoading ? 'var(--warn)' : liveOn ? 'var(--pos)' : 'var(--text-dim)', animation: liveLoading ? 'pulse 1.2s infinite' : 'none' }} />
               {liveLoading ? 'Actualisation…' : liveOn ? 'En direct' : 'Actualiser'}
             </button>
           )}
-          <button onClick={handleSnapshot} disabled={snapLoading} title="Enregistrer un point dans l'historique"
+          {isOpen && <button onClick={handleSnapshot} disabled={snapLoading} title="Enregistrer un point dans l'historique"
             style={{ font: '600 12px/1 var(--font-sans)', padding: '8px 14px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>
             {snapLoading ? '…' : 'Snapshot'}
-          </button>
-          {isOpen && (
+          </button>}
+          {(isOpen || isExpired) && (
             <button onClick={handleClose}
               style={{ font: '600 12px/1 var(--font-sans)', padding: '8px 14px', borderRadius: 'var(--radius)', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text-soft)', cursor: 'pointer' }}>
               Clôturer
@@ -349,12 +352,12 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
               style={{ font: '600 12px/1 var(--font-sans)', padding: '8px 14px', borderRadius: 'var(--radius)', border: '1px solid var(--accent)', background: 'transparent', color: 'var(--accent-hover)', cursor: restoring ? 'default' : 'pointer' }}>
               {restoring ? '…' : '🗂 Liste des composants'}
             </button>
-            <button onClick={() => goToList('risk')} disabled={restoring}
+            {isOpen && <button onClick={() => goToList('risk')} disabled={restoring}
               style={{ font: '600 12px/1 var(--font-sans)', padding: '8px 14px', borderRadius: 'var(--radius)', border: 'none', background: 'var(--accent)', color: '#fff', cursor: restoring ? 'default' : 'pointer' }}>
               {restoring ? '…' : 'Ouvrir le Risk Lab'}
-            </button>
+            </button>}
             {/* Export IBKR (Risk Navigator · What-If) — réservé Pro */}
-            {isProUser
+            {!isOpen ? null : isProUser
               ? <button onClick={() => setIbkrOpen(true)} title="Générer un CSV importable dans le Risk Navigator de TWS (What-If)"
                   style={{ font: '600 12px/1 var(--font-sans)', padding: '8px 14px', borderRadius: 'var(--radius)', border: '1px solid var(--accent)', background: 'transparent', color: 'var(--accent-hover)', cursor: 'pointer' }}>⇪ Exporter vers IBKR</button>
               : <button onClick={() => onNav && onNav('pricing')} title="Export IBKR réservé à l'offre Pro"
@@ -363,8 +366,18 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
         </div>
       )}
 
+      {/* Bannière position échue : règlement à la clôture du jour d'échéance */}
+      {isExpired && (
+        <div style={{ padding: '10px 16px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderLeft: `3px solid ${totalPnl == null && !liveLoading ? 'var(--warn)' : 'var(--info)'}`, borderRadius: 'var(--radius-lg)', font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>
+          {totalPnl != null
+            ? <><strong style={{ color: 'var(--text)' }}>Position réglée le {expiredTxt}.</strong> Chaque straddle vaut l'écart entre son strike et la clôture de ce jour-là. {data.final || (live && live.final) ? 'Ce résultat ne bouge plus' : 'Résultat provisoire : la clôture officielle sera confirmée demain'}{hedgeDyn ? ', couverture estimée comprise' : ''}.</>
+            : liveLoading ? 'Calcul du règlement à la clôture du jour d’échéance…'
+            : <><strong style={{ color: 'var(--text)' }}>Position échue le {expiredTxt}, règlement indisponible.</strong> {live && coverage ? `Clôture de ce jour-là introuvable pour ${coverage.total - coverage.priced} jambe(s).` : 'Les cours n’ont pas répondu.'} Réessayez plus tard.</>}
+        </div>
+      )}
+
       {/* Bannière suivi théorique : grecs au DTE restant, pas de P&L de marché */}
-      {!liveOn && data.theoretical && (
+      {!isExpired && !liveOn && data.theoretical && (
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '10px 16px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderLeft: '3px solid var(--info)', borderRadius: 'var(--radius-lg)' }}>
           <span style={{ color: 'var(--info)', font: '700 13px/1 var(--font-mono)', flexShrink: 0 }}>i</span>
           <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>
@@ -377,7 +390,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
 
       {/* Bannière suivi réel : P&L mark-to-market piloté par spot + IV réels.
           « En direct » (live) prime sur le dernier relevé persisté (mtm). */}
-      {(liveOn || (!liveOn && data.mtm)) && (() => {
+      {!isExpired && (liveOn || data.mtm) && (() => {
         const cov = coverage;
         return (
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '10px 16px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderLeft: '3px solid var(--pos)', borderRadius: 'var(--radius-lg)', flexWrap: 'wrap' }}>
@@ -389,7 +402,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
             </span>
             {cov && cov.priced < cov.total && (
               <span style={{ font: 'var(--type-caption)', color: 'var(--warn)' }}>
-                ⚠ Jambes non couvertes (ex. composants européens sans options US) estimées en décroissance temporelle.
+                ⚠ Jambes sans options accessibles (composants européens) : cours réel, volatilité d'entrée supposée inchangée.
               </span>
             )}
           </div>
@@ -397,17 +410,19 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
       })()}
 
       {/* P&L summary — P&L réel (vs entrée) + variation depuis le dernier relevé */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
-        <MetricCard label="P&L total (vs entrée)" value={dxCur(totalPnl)} unit={totalPnl != null ? dxSym() : ''}
+      <div style={{ display: 'grid', gridTemplateColumns: `repeat(${isExpired ? 3 : 4}, 1fr)`, gap: 12 }}>
+        <MetricCard label={isExpired ? 'Résultat final (vs entrée)' : 'P&L total (vs entrée)'} value={dxCur(totalPnl)} unit={totalPnl != null ? dxSym() : ''}
           delta={dxPct(totalPnl, pctBase)} deltaTone={totalPnl == null ? 'neutral' : totalPnl >= 0 ? 'pos' : 'neg'}
           hint="Évolution en % de la prime brute engagée à l'entrée (somme des primes de straddle)."
           accent={totalPnl == null ? 'var(--info)' : totalPnl >= 0 ? 'var(--pos)' : 'var(--neg)'} />
-        <MetricCard label="P&L depuis dernier relevé" value={dxCur(dailyPnl)} unit={dailyPnl != null ? dxSym() : ''}
+        {!isExpired && <MetricCard label="P&L depuis dernier relevé" value={dxCur(dailyPnl)} unit={dailyPnl != null ? dxSym() : ''}
           delta={dxPct(dailyPnl, pctBase)} deltaTone={dailyPnl == null ? 'neutral' : dailyPnl >= 0 ? 'pos' : 'neg'}
-          accent={dailyPnl == null ? 'var(--info)' : dailyPnl >= 0 ? 'var(--pos)' : 'var(--neg)'} />
-        <MetricCard label="DTE restant" value={dteVal != null ? String(dteVal) : '—'} unit={dteVal != null ? (expDateTxt ? `j · ${expDateTxt}` : 'j') : ''} accent="var(--info)"
-          hint={expDateTxt ? `Jours restants avant l'expiration des options, le ${expDateTxt}.` : 'Jours restants avant l\'expiration des options.'} />
-        <MetricCard label="Jambes valorisées (réel)" value={coverage ? `${coverage.priced}/${coverage.total}` : (m.n_legs_priced != null ? `${m.n_legs_priced}/${m.n_legs_total}` : String(legs.length))} accent="var(--info)" />
+          accent={dailyPnl == null ? 'var(--info)' : dailyPnl >= 0 ? 'var(--pos)' : 'var(--neg)'} />}
+        {isExpired
+          ? <MetricCard label="Échéance" value={expDateTxt} accent="var(--info)" hint="Les options ont expiré ce jour-là, à la clôture de New York." />
+          : <MetricCard label="DTE restant" value={dteVal != null ? String(dteVal) : '—'} unit={dteVal != null ? `j · ${expDateTxt}` : ''} accent="var(--info)"
+              hint={`Jours restants avant l'expiration des options, le ${expDateTxt}.`} />}
+        <MetricCard label={isExpired ? 'Jambes réglées' : 'Jambes valorisées (réel)'} value={coverage ? `${coverage.priced}/${coverage.total}` : (m.n_legs_priced != null ? `${m.n_legs_priced}/${m.n_legs_total}` : String(legs.length))} accent="var(--info)" />
       </div>
 
       {/* Décomposition P&L : straddles + couverture Δ (dynamique/rééquilibrée à neutre si couverte) */}
@@ -423,7 +438,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
           couverture d'entrée figée. Rend l'hypothèse explicite ; le vrai chiffre dépend des fills. */}
       {hedgeDyn && (
         <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', lineHeight: 1.55, padding: '10px 12px', background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius)' }}>
-          <strong style={{ color: 'var(--text-soft)' }}>Couverture Δ = estimation « rééquilibrée à neutre ».</strong> Une dispersion part quasi delta-neutre, donc la couverture d'<strong>entrée figée</strong> est minuscule ({dxCur(hedgePnl)} {dxSym()}). Mais le delta dérive avec le gamma : si vous <strong>rééquilibrez</strong> (recommandé, voir plus bas), votre couverture grossit — c'est ce que reflète le chiffre ci-dessus. Estimation par intégration entre l'entrée et maintenant ; le montant exact dépend de vos exécutions réelles.
+          <strong style={{ color: 'var(--text-soft)' }}>Couverture Δ = estimation « remise à neutre chaque soir ».</strong> Une dispersion part quasi delta-neutre, donc la couverture d'<strong>entrée figée</strong> est minuscule ({dxCur(hedgePnl)} {dxSym()}). Mais le delta dérive avec le gamma : si vous <strong>rééquilibrez</strong> après chaque clôture, votre couverture grossit. Le chiffre ci-dessus rejoue ce rééquilibrage aux vrais cours de clôture depuis l'entrée ; le montant exact dépend de la volatilité du moment et de vos exécutions.
         </div>
       )}
 
@@ -529,7 +544,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
 
       {/* Rééquilibrage delta — combien acheter/vendre pour redevenir delta-$ neutre */}
       {(() => {
-        if (!rebalance) return null;
+        if (!rebalance || isExpired) return null;
         const trade = n => n == null ? '—' : n > 0 ? `Acheter ${Math.abs(n).toLocaleString('fr-FR')}` : n < 0 ? `Vendre ${Math.abs(n).toLocaleString('fr-FR')}` : 'Aucun ajustement';
         const tone = n => n == null ? 'var(--text-dim)' : Math.abs(n) < 1 ? 'var(--text-dim)' : n > 0 ? 'var(--pos-bright)' : 'var(--neg-bright)';
         const rows = rebalance.mode === 'legs'
@@ -587,32 +602,25 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
         </div>
       )}
 
-      {/* Diagnostic : spot d'entrée aberrant (repli 100 $ ou très loin du spot actuel) → le
-          straddle est ancré sur un mauvais strike, devient deep ITM et se comporte comme une
-          ACTION (P&L directionnel), au lieu d'un straddle. Cause : stratégie construite sans
-          prix/IV live. On le dit clairement plutôt que d'afficher des P&L faux sans prévenir. */}
-      {(() => {
-        const susp = (liveLegs || []).filter(l => l && l.covered && l.spot_entry != null && l.spot_now != null && (Math.round(l.spot_entry) === 100 || Math.abs(l.spot_change_pct || 0) > 25));
-        if (!susp.length) return null;
-        const at100 = susp.filter(l => Math.round(l.spot_entry) === 100).length;
-        return (
-          <div style={{ padding: '12px 16px', background: 'var(--neg-soft, var(--bg-elevated))', border: '1px solid var(--neg)', borderRadius: 'var(--radius-lg)', font: 'var(--type-body-sm)', color: 'var(--text-soft)', lineHeight: 1.55 }}>
-            <strong style={{ color: 'var(--neg-bright)' }}>Données d'entrée suspectes — P&L par jambe faussé.</strong> Le <strong>spot d'entrée</strong> de {susp.length} jambe{susp.length > 1 ? 's' : ''} est très loin du spot actuel{at100 ? ` (dont ${at100} à ~100 $, un prix de repli)` : ''}. Le straddle est alors ancré sur un <strong>mauvais strike</strong> : il devient profondément dans la monnaie et se comporte comme une <strong>action</strong> (P&L directionnel), pas comme un straddle. Cause : la stratégie a été construite <strong>sans prix/IV live</strong> (backend indisponible au moment du build). <strong>Reconstruis la stratégie</strong> quand les données de marché sont dispo → les strikes seront corrects. Regarde la colonne « Spot entrée→now » ci-dessous pour repérer les jambes concernées.
-          </div>
-        );
-      })()}
+      {/* Cours d'entrée enregistré ≠ cours réel de ce jour-là (repli à 100 $ d'une ancienne construction,
+          titre divisé depuis) : la reprise suit alors le titre en pourcentage (api/_lib/reprice.js). */}
+      {(liveLegs || []).some(l => l.rescaled) && (
+        <div style={{ padding: '12px 16px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderLeft: '3px solid var(--warn)', borderRadius: 'var(--radius-lg)', font: 'var(--type-body-sm)', color: 'var(--text-soft)', lineHeight: 1.55 }}>
+          <strong style={{ color: 'var(--text)' }}>Cours d'entrée différent du marché ce jour-là : {liveLegs.filter(l => l.rescaled).map(l => l.symbol).join(', ')}.</strong> Le titre a été divisé depuis, ou la stratégie a été construite sans cours réel. Le P&L de ces jambes suit donc l'évolution du titre en pourcentage, à partir du strike et de la prime enregistrés.
+        </div>
+      )}
 
       {/* Legs P&L — jambes réelles (primes de straddle) quand une reprise mark-to-
           market est disponible, sinon repli théorique. */}
       {liveLegs && liveLegs.length > 0 ? (
         <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', overflow: 'hidden' }}>
           <div style={{ padding: '12px 20px', borderBottom: '1px solid var(--border)', background: 'var(--bg-elevated)', font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)' }}>
-            P&L par jambe <span style={{ textTransform: 'none', color: 'var(--text-dim)' }}>· straddle ATM, prime au mid</span>
+            P&L par jambe <span style={{ textTransform: 'none', color: 'var(--text-dim)' }}>· {isExpired ? 'réglé à la valeur intrinsèque' : 'straddle ATM, prime au mid'}</span>
           </div>
           <table style={{ width: '100%', borderCollapse: 'collapse', font: 'var(--type-body-sm)' }}>
             <thead>
               <tr style={{ background: 'var(--bg-elevated)' }}>
-                {['Jambe', 'Sens', 'Qté', 'Spot entrée→now', 'Prime entrée', 'Prime actuelle', 'IV entrée→now', 'P&L (' + dxSym() + ' · %)'].map((h, i) => (
+                {['Jambe', 'Sens', 'Qté', isExpired ? 'Spot entrée→échéance' : 'Spot entrée→now', 'Prime entrée', isExpired ? "Valeur à l'échéance" : 'Prime actuelle', isExpired ? 'IV entrée' : 'IV entrée→now', 'P&L (' + dxSym() + ' · %)'].map((h, i) => (
                   <th key={h} style={{ textAlign: i === 0 ? 'left' : 'right', font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)', padding: '10px 16px', borderBottom: '1px solid var(--border)', whiteSpace: 'nowrap' }}>{h}</th>
                 ))}
               </tr>
@@ -625,7 +633,8 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
                     <td style={{ padding: '11px 16px' }}>
                       <span style={{ font: 'var(--type-ticker)', color: 'var(--text)' }}>{l.symbol}</span>
                       {l.role === 'index' && <span style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginLeft: 6 }}>INDICE</span>}
-                      {!l.covered && <span style={{ font: 'var(--type-caption)', color: 'var(--warn)', marginLeft: 6 }} title="Pas d'options US — estimée en décroissance temporelle">est.</span>}
+                      {l.delisted && <span style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginLeft: 6 }} title={`Dernière cotation le ${window.DXExpiry.fmtExpiry(l.delisted)}. Ses options sont réglées à ce cours, très proche du prix de l'offre lors d'un rachat en numéraire.`}>retiré de la cote</span>}
+                      {!l.covered && <span style={{ font: 'var(--type-caption)', color: 'var(--warn)', marginLeft: 6 }} title={isExpired ? "Clôture du jour d'échéance introuvable" : "Pas d'options accessibles : cours réel, volatilité d'entrée supposée inchangée"}>{isExpired ? 'non réglée' : 'est.'}</span>}
                     </td>
                     <td style={{ padding: '11px 16px', textAlign: 'right' }}>
                       <span style={{ color: l.side === 'short' ? 'var(--neg-bright)' : 'var(--pos-bright)', font: '600 11px/1 var(--font-sans)', textTransform: 'uppercase' }}>{l.side}</span>
@@ -633,12 +642,12 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
                     <td style={{ padding: '11px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }}>{l.qty ?? '—'}</td>
                     <td style={{ padding: '11px 16px', textAlign: 'right', font: 'var(--type-data-sm)' }}>
                       {l.spot_entry != null && l.spot_now != null ? (() => {
-                        const off = Math.round(l.spot_entry) === 100 || Math.abs(l.spot_change_pct || 0) > 25;   // strike aberrant
+                        const off = l.rescaled;   // cours d'entrée incohérent avec le marché de ce jour-là
                         return (<>
-                          <span style={{ color: off ? 'var(--neg-bright)' : 'var(--text-muted)' }}>{l.spot_entry.toFixed(l.spot_entry < 20 ? 2 : 0)}</span>
+                          <span style={{ color: off ? 'var(--warn)' : 'var(--text-muted)' }}>{l.spot_entry.toFixed(l.spot_entry < 20 ? 2 : 0)}</span>
                           <span style={{ color: 'var(--text-dim)' }}> → </span>
                           <span style={{ color: 'var(--text-soft)' }}>{l.spot_now.toFixed(l.spot_now < 20 ? 2 : 0)}</span>
-                          {l.spot_change_pct != null && <div style={{ font: 'var(--type-caption)', color: off ? 'var(--neg-bright)' : 'var(--text-dim)' }}>{off ? '⚠ ' : ''}{l.spot_change_pct > 0 ? '+' : ''}{l.spot_change_pct}%</div>}
+                          {l.spot_change_pct != null && <div style={{ font: 'var(--type-caption)', color: off ? 'var(--warn)' : 'var(--text-dim)' }}>{off ? '⚠ ' : ''}{l.spot_change_pct > 0 ? '+' : ''}{l.spot_change_pct}%</div>}
                         </>);
                       })() : '—'}
                     </td>
@@ -653,7 +662,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
                           <span style={{ color: 'var(--text-soft)' }}>{l.current_iv}%</span>
                           {pct != null && <div style={{ font: 'var(--type-caption)', color: pct >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{pct > 0 ? '+' : ''}{pct.toFixed(1)} %</div>}
                         </>);
-                      })() : (l.current_iv != null ? l.current_iv + '%' : '—')}
+                      })() : l.current_iv != null ? l.current_iv + '%' : l.entry_iv != null ? l.entry_iv + '%' : '—'}
                     </td>
                     <td style={{ padding: '11px 16px', textAlign: 'right', font: 'var(--type-data)', color: l.pnl == null ? 'var(--text-muted)' : lpnlPos ? 'var(--pos-bright)' : 'var(--neg-bright)', fontWeight: 600 }}>
                       {l.pnl != null ? dxCur(l.pnl) + ' ' + dxSym() : '—'}
@@ -668,15 +677,15 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
                 <tr style={{ borderBottom: '1px solid var(--border-subtle)', background: 'var(--bg-elevated)' }}>
                   <td style={{ padding: '11px 16px', color: 'var(--text)' }}>Couverture Δ <span style={{ font: 'var(--type-caption)', color: 'var(--text-dim)' }}>· actions / future</span></td>
                   <td style={{ padding: '11px 16px', textAlign: 'right' }}><span style={{ color: 'var(--text-muted)', font: '600 11px/1 var(--font-sans)', textTransform: 'uppercase' }}>hedge</span></td>
-                  <td colSpan={5} style={{ padding: '11px 16px', textAlign: 'right', font: 'var(--type-caption)', color: 'var(--text-dim)' }}>{hedgeDyn ? 'P&L de couverture rééquilibrée à neutre (estimé)' : 'P&L des actions/future de couverture du delta'}</td>
+                  <td colSpan={5} style={{ padding: '11px 16px', textAlign: 'right', font: 'var(--type-caption)', color: 'var(--text-dim)' }}>{hedgeDyn ? 'P&L de couverture remise à neutre chaque soir (estimé)' : 'P&L des actions/future de couverture du delta'}</td>
                   <td style={{ padding: '11px 16px', textAlign: 'right', font: 'var(--type-data)', color: hedgeShown >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)', fontWeight: 600 }}>{dxCur(hedgeShown)} {dxSym()}</td>
                 </tr>
               )}
             </tbody>
           </table>
-          {coverage && coverage.priced < coverage.total && (
+          {!isExpired && coverage && coverage.priced < coverage.total && (
             <div style={{ padding: '10px 16px', font: 'var(--type-caption)', color: 'var(--warn)' }}>
-              ⚠ {coverage.total - coverage.priced} jambe(s) sans options US — estimée(s) en décroissance temporelle.
+              ⚠ {coverage.total - coverage.priced} jambe(s) sans options accessibles : cours réel, volatilité d'entrée supposée inchangée.
             </div>
           )}
         </div>
@@ -710,7 +719,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
             </tbody>
           </table>
           <div style={{ padding: '10px 16px', font: 'var(--type-caption)', color: 'var(--text-dim)' }}>
-            P&L par jambe disponible après une reprise au marché (« Actualiser » ou relevé automatique).
+            {isExpired ? 'P&L par jambe disponible une fois le règlement calculé.' : 'P&L par jambe disponible après une reprise au marché (« Actualiser » ou relevé automatique).'}
           </div>
         </div>
       )}
@@ -732,16 +741,16 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
                 </tr>
               </thead>
               <tbody>
-                {snaps.slice().reverse().map((s, i) => (
+                {snaps.slice().reverse().map((s, i) => { const tot = s.total_pnl_dyn ?? s.total_pnl; return (
                   <tr key={i} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                    <td style={{ padding: '10px 16px', font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>{dxLocalDateTime(s.taken_at)}{s.dte != null ? ` · ${s.dte} DTE` : ''}</td>
-                    <td style={{ padding: '10px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: s.total_pnl == null ? 'var(--text-muted)' : s.total_pnl >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>
-                      {s.total_pnl != null ? dxCur(s.total_pnl) + ' ' + dxSym() : (s.netVega != null ? 'vega ' + dxCur(s.netVega, { sign: false }) + ' ' + dxSym() : '—')}
-                      {s.total_pnl != null && dxPct(s.total_pnl, pctBase) && <div style={{ font: 'var(--type-caption)', color: s.total_pnl >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)', opacity: 0.85 }}>{dxPct(s.total_pnl, pctBase)}</div>}
+                    <td style={{ padding: '10px 16px', font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>{dxLocalDateTime(s.taken_at)}{s.final ? ' · règlement' : s.dte != null ? ` · ${s.dte} DTE` : ''}</td>
+                    <td style={{ padding: '10px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: tot == null ? 'var(--text-muted)' : tot >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>
+                      {tot != null ? dxCur(tot) + ' ' + dxSym() : (s.netVega != null ? 'vega ' + dxCur(s.netVega, { sign: false }) + ' ' + dxSym() : '—')}
+                      {tot != null && dxPct(tot, pctBase) && <div style={{ font: 'var(--type-caption)', color: tot >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)', opacity: 0.85 }}>{dxPct(tot, pctBase)}</div>}
                     </td>
                     <td style={{ padding: '10px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: s.daily_pnl == null ? 'var(--text-muted)' : s.daily_pnl >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{s.daily_pnl != null ? dxCur(s.daily_pnl) + ' ' + dxSym() : (s.netTheta != null ? 'theta ' + dxCur(s.netTheta, { sign: false }) + ' ' + dxSym() + '/j' : '—')}</td>
                   </tr>
-                ))}
+                ); })}
               </tbody>
             </table>
           </div>
@@ -749,7 +758,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
       )}
 
       <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', padding: '10px 14px', background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}>
-        Suivi live : prix et IV re-récupérés en direct à chaque visite (feed indicatif, approximations). Le P&L est théorique au mid, hors frais réels.
+        {isExpired ? 'Résultat théorique au mid, hors frais réels.' : 'Suivi live : prix et IV re-récupérés en direct à chaque visite (feed indicatif, approximations). Le P&L est théorique au mid, hors frais réels.'}
       </div>
 
       <window.ConfirmDialog open={!!dialog} title={dialog?.title} message={dialog?.message} confirmLabel={dialog?.confirmLabel} tone={dialog?.tone} busy={dialogBusy}

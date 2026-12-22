@@ -44,7 +44,7 @@ function Strategies({ onNav, lists, addToast }) {
 
   const rows = (strats || []).map(s => ({ s, m: DXApi.strategyMetrics(s) }));
 
-  const statusColor = (st) => st === 'sain' ? 'var(--pos-bright)' : st === 'surveiller' ? 'var(--warn)' : 'var(--neg-bright)';
+  const statusColor = (st) => ({ sain: 'var(--pos-bright)', surveiller: 'var(--warn)', risque: 'var(--neg-bright)' }[st] || 'var(--text-dim)');
   const statusLabel = { sain: 'Sain', surveiller: 'À surveiller', risque: 'Risque' };
   const fmtMoney = n => window.DXMoney ? window.DXMoney.value(n) : ((n >= 0 ? '+' : '−') + Math.abs(Math.round(n)).toLocaleString('fr-FR'));
 
@@ -135,19 +135,18 @@ function Strategies({ onNav, lists, addToast }) {
           <div style={{ font: 'var(--type-ticker)', color: 'var(--accent-hover)', marginBottom: 4 }}>{s.index || '—'}</div>
           {nameBlock(s)}
           <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 3 }}>
-            {m.nComp} composants · {s.duration || 30}j
+            {m.nComp} composants · {m.total}j
             {s.sizingMethod && ` · ${String(s.sizingMethod).replace(/_/g, '-')}`}
           </div>
         </div>
         <div style={{ textAlign: 'right', flexShrink: 0 }}>
-          <div style={{ font: '700 20px/1 var(--font-mono)', color: statusColor(m.status) }}>{m.dte}</div>
+          <div style={{ font: '700 20px/1 var(--font-mono)', color: statusColor(m.status) }}>{m.expired ? '—' : m.dte}</div>
           <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 2 }}>DTE</div>
         </div>
       </div>
       <div style={{ display: 'flex', gap: 8, font: 'var(--type-caption)', color: 'var(--text-muted)', alignItems: 'center', flexWrap: 'wrap' }}>
-        <span style={{ color: statusColor(m.status) }}>● {statusLabel[m.status] || m.status}</span>
-        <span>·</span>
-        <span>vega {m.netVega}</span>
+        <span style={{ color: statusColor(m.status) }}>● {m.expired ? `Expirée le ${window.DXExpiry.fmtExpiry(m.expiry)}` : statusLabel[m.status] || m.status}</span>
+        {!m.expired && <><span>·</span><span>vega {m.netVega}</span></>}
         <span>·</span>
         <span>prime {fmtMoney(m.netPremium)}</span>
         {s.group_name && <span style={{ font: '600 10px/1 var(--font-mono)', padding: '2px 7px', borderRadius: 'var(--radius-pill)', background: 'var(--accent-soft)', color: 'var(--accent-hover)', border: '1px solid var(--accent-border)' }}>🗂 {s.group_name}</span>}
@@ -291,10 +290,10 @@ function Strategies({ onNav, lists, addToast }) {
                             {nameBlock(s)}
                             {s.group_name && <span style={{ font: '600 9px/1 var(--font-mono)', padding: '2px 6px', borderRadius: 'var(--radius-pill)', background: 'var(--accent-soft)', color: 'var(--accent-hover)', border: '1px solid var(--accent-border)' }}>🗂 {s.group_name}</span>}
                           </div>
-                          <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 3 }}>{s.index || '—'} · {m.nComp} composants · {s.duration || 30}j</div>
+                          <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 3 }}>{s.index || '—'} · {m.nComp} composants · {m.total}j{m.expired ? ` · expirée le ${window.DXExpiry.fmtExpiry(m.expiry)}` : ''}</div>
                         </div>
                         <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                          <div style={{ font: '700 17px/1 var(--font-mono)', color: statusColor(m.status) }}>{m.dte}</div>
+                          <div style={{ font: '700 17px/1 var(--font-mono)', color: statusColor(m.status) }}>{m.expired ? '—' : m.dte}</div>
                           <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 2 }}>DTE</div>
                         </div>
                         {rowActions(s)}

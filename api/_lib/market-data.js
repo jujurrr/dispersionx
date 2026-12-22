@@ -24,6 +24,7 @@
 // (js/lib/corr-cost-data.js).
 
 import '../../js/lib/market-hours.js';   // → globalThis.DXMarket : horaires, fériés, clôtures anticipées
+import '../../js/lib/expiry.js';         // → globalThis.DXExpiry : jours restants avant une échéance
 import { kvCacheRead, kvCacheSet } from './iv-cache.js';
 import { proxyEtf } from './proxy-scale.js';
 import { bsStraddle } from './bs.js';
@@ -36,6 +37,16 @@ const DEAD_MS = 5 * DAY_MS;            // aucune cotation depuis : titre radié 
 const SPREAD_MAX_MS = 8 * DAY_MS;      // un spread mesuré en séance reste valable ~une semaine
 const MAX_DTE = 200;                   // horizon des échéances téléchargées (jours)
 export const SURFACE_V = 3;            // à incrémenter si le calcul des surfaces change → cache recalculé
+
+// Concurrence bornée : jamais plus de `limit` requêtes simultanées à la source d'options.
+export async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); }
+  }));
+  return out;
+}
 
 // ── Résilience réseau : réessais + backoff, cache mémoire, déduplication ─────
 // On réessaie les erreurs transitoires (429, 5xx, timeouts) avec un délai, on coalesce
@@ -190,6 +201,7 @@ async function fetchChain(sym, spot) {
 
 // ── Horloge de la séance US (heure de New York, source unique : market-hours.js) ──
 const { EXCHANGES, exchangeLocal } = globalThis.DXMarket;
+const { dteTo } = globalThis.DXExpiry;
 const NYSE = EXCHANGES.find(e => e.key === 'nyse');
 const [OPEN, CLOSE] = NYSE.sessions[0];                       // 9:30 et 16:00, en minutes
 const closeOf = (date) => NYSE.earlyCloses[date] || CLOSE;    // 13:00 certaines veilles de fête
@@ -337,8 +349,7 @@ export function ivAtDte(term, days) {
 // Lit une surface à une durée donnée (les DTE sont recalculés à la lecture : une surface
 // de vendredi reste juste dimanche). null si aucune IV exploitable.
 export function bundleAt(symbol, surface, dte, now = Date.now()) {
-  const today = new Date(now).setUTCHours(0, 0, 0, 0);
-  const exps = surface.exps.map(e => ({ ...e, dte: Math.round((Date.parse(e.exp) - today) / DAY_MS) }));
+  const exps = surface.exps.map(e => ({ ...e, dte: dteTo(e.exp, now) }));
   const term = exps.filter(e => e.iv != null && e.dte >= 3).map(e => ({ dte: e.dte, iv: e.iv }));
   const iv = ivAtDte(term, dte);
   if (iv == null) return null;

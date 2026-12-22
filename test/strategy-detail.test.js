@@ -10,6 +10,8 @@ import { transformSync } from '@babel/core';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import vm from 'node:vm';
+import '../js/lib/market-hours.js';
+import '../js/lib/expiry.js';   // le VRAI décompte des jours : une imitation masquait le jour de trop
 
 const url = p => new URL(p, import.meta.url);
 
@@ -38,7 +40,7 @@ function makeEnv() {
       EmptyState: ({ title, description, action }) => React.createElement('div', null, title, description, action),
     },
     ConfirmDialog: () => null,
-    DXExpiry: { fmtExpiry: () => 'vend. 21 août', dteTo: () => 34 },
+    DXExpiry: globalThis.DXExpiry,
   };
   win.window = win;
   const ctx = vm.createContext({
@@ -56,10 +58,12 @@ function makeEnv() {
   return { win, localStorage };
 }
 
+// Dates relatives : en dur, la stratégie finirait par être échue.
+const inDays = n => new Date(Date.now() + n * 86400000).toISOString();
 // Forme réelle produite par Construction.buildStrategy().
 const STRAT = {
   listId: 'L1', listName: 'Tech NDX Core', index: 'NDX', indexEtf: 'QQQ', indexPrice: 480,
-  duration: 30, expiry: '2026-08-21', builtAt: '2026-07-15T10:00:00Z',
+  duration: 38, expiry: inDays(34).slice(0, 10), builtAt: inDays(-4),
   nIndex: 2, sizingMethod: 'theta_flat', weightBasis: 'capped', deltaHedge: 'index',
   hedgeUnits: 12, hedgeNotional: 57600,
   // ⚠ UNITÉS RÉELLES de Construction (vérifiées dans Construction.jsx) :
@@ -97,7 +101,7 @@ test('StrategyDetail : récapitule la construction sans planter', () => {
   assert.match(html, /vendez 2 straddles sur NDX/);
   assert.match(html, /achetez 5 straddles répartis sur 2 composants/);
   assert.match(html, /theta-flat/i);
-  assert.ok(html.includes('21 août'), 'échéance formatée via DXExpiry');
+  assert.ok(html.includes(globalThis.DXExpiry.fmtExpiry(STRAT.expiry)), 'échéance formatée via DXExpiry');
   assert.ok(html.includes('AAPL') && html.includes('MSFT'), 'composants listés');
 });
 

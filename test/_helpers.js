@@ -24,6 +24,13 @@ const memoryStorage = () => {
   return { get length() { return m.size; }, key: i => [...m.keys()][i] ?? null, getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) };
 };
 
+// Code prêt à exécuter, compilé une seule fois par fichier de test (Babel prenait l'essentiel du temps).
+const cache = new Map();
+function compiled(f) {
+  if (!cache.has(f)) cache.set(f, f.endsWith('.jsx') ? transformSync(source(f), { presets: ['@babel/preset-react'], babelrc: false, configFile: false }).code : source(f));
+  return cache.get(f);
+}
+
 /* Navigateur minimal : `files` sont exécutés dans l'ordre, comme dans src/main.jsx.
      api   : remplace window.DXApi (sinon js/api.js s'il est chargé, avec `fetch` simulé)
      win   : globales supplémentaires. */
@@ -46,9 +53,8 @@ export function browser(files, { api, fetch, win: extra = {} } = {}) {
   win.window = win;
   if (api) win.DXApi = api;
   const ctx = vm.createContext(win);   // comme dans un navigateur : globalThis === window
-  for (const f of files) {
-    const code = source(f);
-    vm.runInContext(f.endsWith('.jsx') ? transformSync(code, { presets: ['@babel/preset-react'], babelrc: false, configFile: false }).code : code, ctx, { filename: f });
+  for (const f of ['js/lib/market-hours.js', 'js/lib/expiry.js', 'js/lib/premium.js', ...files]) {   // toujours chargés avant les écrans
+    vm.runInContext(compiled(f), ctx, { filename: f });
   }
   return win;
 }

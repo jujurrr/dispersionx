@@ -1,4 +1,4 @@
-/* ─── Gauge prime de corrélation ──────────────────────────────────── */
+/* ─── Gauge prime de corrélation (aussi utilisée par le baromètre de Marché Pro) ─── */
 function PrimeGauge({ implied, realized, size = 240 }) {
   const premium = (implied - realized) * 100;
   const target  = Math.max(0, Math.min(1, (premium + 20) / 40));
@@ -22,10 +22,7 @@ function PrimeGauge({ implied, realized, size = 240 }) {
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
   }, [target]);
 
-  let tone, verdict;
-  if (premium >= 6)      { tone = '#26a69a'; verdict = 'Favorable'; }
-  else if (premium >= 0) { tone = '#ffa726'; verdict = 'Neutre'; }
-  else                   { tone = '#ef5350'; verdict = 'Défavorable'; }
+  const { label: verdict, color: tone } = window.DXPremium.verdict(premium);
 
   const W = 200, CX = 100, CY = 100, R = 76;
   // Coordonnées de l'aiguille calculées depuis l'angle (pas de CSS transform)
@@ -104,12 +101,10 @@ function PrimeGauge({ implied, realized, size = 240 }) {
 const INDEX_SYMS = ['SPX', 'NDX', 'DJI', 'CAC', 'DAX'];
 
 /* ─── Régime : situer la prime du jour vs son historique ─────────────
-   Baseline calculée sur 2022–2026 EXACTEMENT comme l'app (ρ_impl 30j CBOE
-   cap ≈ indice · réalisée trailing 60j · prime = impl − réalisée en points).
-   Repère de RÉGIME au niveau indice. Quantiles p0,5,…,100.
-   Données dans js/lib/corr-baseline-data.js (générées par backtest/build_baseline.mjs) :
-   source UNIQUE, partagée avec Construction, qui situe dans cette même histoire la prime
-   nécessaire pour couvrir le spread. Repli {} → les panneaux qui en dépendent se masquent. */
+   Quantiles 2022–2026 de la prime (ρ implicite 30 j − ρ réalisée 60 séances), mesurée comme sur le site avec
+   les titres et les poids de chaque époque : js/lib/corr-baseline-data.js (backtest/build_corr_history.mjs).
+   Source UNIQUE, partagée avec Construction, qui situe dans cette même histoire la prime nécessaire pour
+   couvrir le spread. Repli {} → les panneaux qui en dépendent se masquent. */
 const CORR_BASELINE = window.DXCorrBaseline || {};
 /* percentile (0–100) d'une valeur dans un tableau de quantiles régulier (pas de 5). */
 function pctRank(v, q) {
@@ -244,9 +239,9 @@ function RegimePlaybook({ premiumPct, premium, skew, term, mode, onNav, listId, 
   // Checklist de pré-trade (desk vol-arb, 5 catégories). 3 portes MESURABLES depuis nos données
   // (edge, structure, queue via skew) ; 2 sont HORS données PAR NATURE (surpeuplement = flux/AUM
   // qu'on ne capte pas en live ; sortie = plan de trade de l'utilisateur) → à confirmer par lui.
-  const COST_PTS = 3;   // « l'edge doit dépasser 3-4 % pour être viable net » (praticien)
+  const COST_PTS = window.DXPremium.COST_PTS;
   const checks = [
-    { auto: true,  ok: premium != null && premium >= COST_PTS,
+    { auto: true,  ok: window.DXPremium.verdict(premium)?.key === 'favorable',
       label: 'Edge quantifié > coût',
       detail: premium != null ? `Prime ${premium >= 0 ? '+' : ''}${premium.toFixed(1)} pts vs seuil desk ~${COST_PTS}–4 pts` : 'prime indisponible' },
     { auto: true,  ok: pct != null && pct >= 50,
@@ -873,7 +868,7 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
   const C = data, { matrixTickers, matrix, history } = C;
   const rhoImpl = implRho, rhoReal = C.rho_real;
   // Prime de corrélation = (ρ implicite − ρ̂ réalisée) en points. null tant que l'implicite manque.
-  const prime = rhoImpl != null ? Number(((rhoImpl - rhoReal) * 100).toFixed(1)) : null;
+  const prime = rhoImpl != null ? Number(((rhoImpl - rhoReal) * 100).toFixed(1)) : null, reading = window.DXPremium.verdict(prime);
   const noImpl = `Corrélation implicite de ${C.index} non mesurable : ses composants n'ont pas d'options accessibles, ou la source ne répond pas.`;
 
   // ── Playbook régime→structure (module A) : entrées 100 % dérivées de ce que le
@@ -920,11 +915,10 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
           hint="Corrélation « attendue » par le marché, déduite des IV d'options (indice vs composants, formule CBOE, vega-pondérée). Plus elle est élevée, plus le marché parie que les actions bougeront ensemble." />
         <MetricCard label="ρ̂ réalisée"          value={rhoReal.toFixed(2)} accent="var(--info)"
           hint="Corrélation réellement observée entre les composants sur la période récente (mesurée sur les cours). C'est le comportement passé." />
-        <MetricCard label="Prime de corrélation" value={prime != null ? (prime >= 0 ? '+' : '') + prime.toFixed(1) : '—'} unit={prime != null ? 'pts' : ''} accent={prime == null ? 'var(--text-muted)' : prime > 0 ? 'var(--pos)' : 'var(--neg)'}
+        <MetricCard label="Prime de corrélation" value={prime != null ? (prime >= 0 ? '+' : '') + prime.toFixed(1) : '—'} unit={prime != null ? 'pts' : ''} accent={reading ? reading.color : 'var(--text-muted)'}
           hint="Écart entre corrélation implicite et réalisée (en points). Positif = le marché « sur-price » la corrélation → contexte favorable à une dispersion (on parie que les actions se décorrèlent)." />
-        <MetricCard label="Lecture" value={prime == null ? 'Non mesurable' : prime > 3 ? 'Favorable' : prime > 0 ? 'Neutre' : 'Défavorable'}
-          accent={prime == null ? 'var(--text-muted)' : prime > 3 ? 'var(--pos)' : prime > 0 ? 'var(--warn)' : 'var(--neg)'}
-          hint="Synthèse du signal : Favorable si la prime dépasse ~3 pts, Neutre si elle est légèrement positive, Défavorable si négative." />
+        <MetricCard label="Lecture" value={reading ? reading.label : 'Non mesurable'} accent={reading ? reading.color : 'var(--text-muted)'}
+          hint={`Favorable à partir de ${window.DXPremium.COST_PTS} pts. En dessous, la prime est positive mais ne paie pas les frais d'exécution : Neutre. Défavorable si elle est nulle ou négative.`} />
       </div>
 
       {/* ── Écran « Régime & Structure » : régime + playbook (+ skew/terme plus bas) ── */}
@@ -977,8 +971,8 @@ function CorrelationLab({ listId: listIdParam, onNav, mode, lists, moduleCtx, on
               : <div style={{ padding: '24px 0', font: 'var(--type-body-sm)', color: 'var(--text-muted)', textAlign: 'center' }}>{noImpl}</div>}
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {prime > 3 && <Badge tone="pos" dot>Prime élevée</Badge>}
-            {prime > 0 && prime <= 3 && <Badge tone="warn">Prime mince</Badge>}
+            {reading?.key === 'favorable' && <Badge tone="pos" dot>Prime suffisante</Badge>}
+            {reading?.key === 'neutre' && <Badge tone="warn">Prime mince</Badge>}
             <Badge tone="neg">Risque sell-off corrélé</Badge>
           </div>
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: 18, flex: 1, overflow: 'auto' }}>
@@ -1046,3 +1040,4 @@ function HistoryChart({ data }) {
 }
 
 window.CorrelationLab = CorrelationLab;
+window.PrimeGauge = PrimeGauge;

@@ -9,9 +9,9 @@
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
-import { fetchSeriesSmart } from '../_lib/market-data.js';
+import { fetchSeriesSmart, mapLimit } from '../_lib/market-data.js';
 import { returnsGrid, averagePairCorrelation } from '../_lib/dispersion-math.js';
-import { impliedCorrHistory, REALIZED_WINDOW, percentileOf, mapLimit } from '../_lib/implied-corr.js';
+import { impliedCorrHistory, REALIZED_WINDOW, percentileOf } from '../_lib/implied-corr.js';
 
 const MIN_PRIOR = 26;   // relevés hebdomadaires passés exigés pour un percentile (6 mois)
 

@@ -3,13 +3,13 @@
 // Builder → les deux écrans ne peuvent pas se contredire. Mêmes cours et scénarios que le Risk Lab.
 async function tradeReview(listId, strategy, indexSym) {
   const tickers = (strategy?.components || []).map(c => c.ticker);
-  const dte = strategy?.expiry && window.DXExpiry ? window.DXExpiry.dteTo(strategy.expiry) : null;
-  const [risk, earnings] = !tickers.length ? [] : await Promise.all([
+  const cal = strategy ? window.DXExpiry.clockOf(strategy) : null, dte = cal ? cal.left : null, expired = !!cal && cal.expired;
+  const [risk, earnings] = !tickers.length || expired ? [] : await Promise.all([
     window.DXRisk.loadModel({ listId, strategy, indexSym: strategy.index || indexSym || 'SPX' }).catch(() => ({})),
     DXApi.earningsCalendar(tickers, Math.max(7, dte || 45)).then(e => (e && !e.unavailable ? e : null)).catch(() => null),
   ]);
   const model = risk?.model || null;
-  return { model, checks: window.DXTradeChecklist.buildChecklist({ strategy, model, earnings, dte,
+  return { model, checks: window.DXTradeChecklist.buildChecklist({ strategy, model, earnings, dte, expired,
     engine: window.DXRiskEngine, spreads: window.DXCostComp, money: window.DXRisk.fmtMoney }) };
 }
 

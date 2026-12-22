@@ -232,8 +232,12 @@ local et n'interfèrent pas.
 Un **relevé quotidien** (snapshot) reprend chaque position **ouverte** au marché
 réel (spot + IV ATM par jambe, différé 15 min) et l'ajoute à l'historique
 `snapshots` — d'où la **courbe P&L** et les Δ **vs entrée** / **vs veille** dans
-l'écran de suivi. Le P&L est théorique au mid (relation de Brenner–Subrahmanyam
-sur les straddles ATM), piloté par les vraies variations de spot et d'IV.
+l'écran de suivi. Le P&L est théorique au mid (chaque straddle revalorisé en
+Black-Scholes à son strike d'entrée), piloté par les vraies variations de spot et d'IV.
+
+Une position **échue** reçoit un dernier relevé marqué `final` : son règlement à la
+clôture du jour d'échéance. Elle n'est ensuite plus reprise. Sans cron, l'écran de
+suivi enregistre ce règlement lui-même, à la première visite.
 
 **Cron externe** (comme le réchauffeur d'IV et les alertes) — ex. cron-job.org :
 ```
@@ -250,8 +254,8 @@ GET https://TON-DOMAINE/api/monitor/snapshot-run?key=LA_CLE
   ou les alertes sont configurés) : le cron lit/écrit **toutes** les positions
   ouvertes via la clé service role (bypass RLS).
 - Couverture : indices US + composants US = valorisés au marché ; composants
-  **européens** (CAC/DAX, sans options US) → estimés en décroissance temporelle
-  et marqués non couverts. Aucune config n'est requise côté client.
+  **européens** (CAC/DAX, sans options US) → cours réel, volatilité d'entrée supposée
+  inchangée, et marqués non couverts. Aucune config n'est requise côté client.
 - **Affichage temps réel indépendant du cron** : à l'ouverture d'une position,
   l'app fait une **reprise live** (≤ 15 min) pour afficher des chiffres frais sans
   rien persister (bouton **« Actualiser »**). Le bouton **« Snapshot »** enregistre

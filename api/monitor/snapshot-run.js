@@ -8,6 +8,7 @@
 //     net_theta, dte, coverage, mtm:true }
 // puis COMPACTE l'historique (tout le jour + 1 clôture/jour antérieur) → le
 // jsonb reste borné même à 15 min. La courbe P&L et les Δ se construisent ainsi.
+// Une position échue reçoit un dernier relevé, son règlement (`final`), puis n'est plus reprise.
 //
 // Nécessite SUPABASE_URL + SUPABASE_SERVICE_KEY (mêmes variables que alerts/run,
 // clé service = accès à toutes les positions, hors RLS). Positions locales
@@ -35,16 +36,11 @@ async function sbPatchSnapshots(id, snapshots) {
   });
 }
 
-// Dernier P&L mark-to-market déjà enregistré (pour le P&L quotidien).
+// Dernier P&L mark-to-market déjà enregistré (pour le P&L quotidien). `total_pnl_dyn` inclut la
+// couverture estimée au fil des jours ; absent des relevés anciens ou pris sans clôtures.
 function lastMtmPnl(snaps) {
-  for (let i = (snaps || []).length - 1; i >= 0; i--) {
-    const s = snaps[i];
-    if (s && s.mtm) {
-      if (typeof s.total_pnl_dyn === 'number') return s.total_pnl_dyn;   // base cohérente (rééquilibré)
-      if (typeof s.total_pnl === 'number') return s.total_pnl;
-    }
-  }
-  return null;
+  const s = (snaps || []).findLast(x => x && x.mtm && typeof (x.total_pnl_dyn ?? x.total_pnl) === 'number');
+  return s ? s.total_pnl_dyn ?? s.total_pnl : null;
 }
 
 export default async (req) => {
@@ -62,26 +58,24 @@ export default async (req) => {
   for (const p of positions) {
     const strategy = p.strategy;
     if (!strategy || !Array.isArray(strategy.components) || !strategy.components.length) continue;
+    if ((p.snapshots || []).some(x => x && x.final)) continue;   // échue et déjà réglée
     try {
       const v = await repriceStrategy(strategy, liveMarket);
-      const prev = lastMtmPnl(p.snapshots);
-      // Total « rééquilibré à neutre » (estimé) si la position est couverte — le hedge
-      // d'entrée figé sous-compte grossièrement la vraie couverture (cf. reprice.js).
-      const hedged = !!(v.delta_dollar && v.delta_dollar.hedged);
-      const totalShown = (hedged && typeof v.total_pnl_dyn === 'number') ? v.total_pnl_dyn : v.total_pnl;
-      const snap = {
+      if (v.total_pnl == null) { failed++; continue; }           // clôture d'échéance pas encore connue
+      const snaps = (Array.isArray(p.snapshots) ? p.snapshots : []).filter(x => x && x.taken_at !== v.asof);
+      const prev = lastMtmPnl(snaps.filter(x => x.taken_at < v.asof)), shown = v.total_pnl_dyn ?? v.total_pnl;
+      snaps.push({
         taken_at: v.asof,
         total_pnl: v.total_pnl,
-        total_pnl_dyn: v.total_pnl_dyn,   // couverture rééquilibrée à neutre (estimée)
-        daily_pnl: prev == null ? null : Math.round((totalShown - prev) * 100) / 100,
+        total_pnl_dyn: v.total_pnl_dyn,   // couverture remise à neutre chaque soir (estimée)
+        daily_pnl: prev == null ? null : Math.round((shown - prev) * 100) / 100,
         net_vega: v.net_vega,
         net_theta: v.net_theta,
         dte: v.dte,
         coverage: v.coverage,
         mtm: true,
-      };
-      const snaps = Array.isArray(p.snapshots) ? p.snapshots.slice() : [];
-      snaps.push(snap);
+        ...(v.final ? { final: true } : null),
+      });
       // Compaction : autorise une cadence intraday (jusqu'à 15 min, le plancher
       // du différé) sans faire grossir le jsonb — tout le jour + 1 clôture
       // par jour antérieur.
@@ -90,7 +84,7 @@ export default async (req) => {
 
       // Notifications « intelligentes » (dérive de delta + seuils de P&L).
       // Isolé : une erreur ici ne doit JAMAIS compromettre le relevé ci-dessus.
-      if (p.user_id) {
+      if (p.user_id && !v.expired) {   // une position échue n'a plus rien à rééquilibrer
         try {
           for (const n of [deltaDriftNotif(p, v), pnlNotif(p, v)]) {
             if (n && await insertNotif(SB_BASE, sbHeaders, p.user_id, n)) notified++;

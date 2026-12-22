@@ -252,6 +252,7 @@ function ListDetail({ listId, onNav, onScore, addToast, mode, duration }) {
   const basketPrime = (anchorRho != null && basketRho != null)
     ? Number(((anchorRho - basketRho) * 100).toFixed(1))
     : null;
+  const reading = window.DXPremium.verdict(basketPrime);
 
   const sorted = [...items].sort((a, b) => {
     if (sort.key === 'score') {
@@ -378,7 +379,7 @@ function ListDetail({ listId, onNav, onScore, addToast, mode, duration }) {
               { label: 'Score pondéré', value: avgScore != null ? avgScore.toFixed(1) : '—', accent: window.scoreInk(avgScore),
                 hint: `Moyenne des scores affichés ci-dessous (horizon ${dur} j).` },
               { label: 'Prime ρ', value: basketPrime != null ? (basketPrime >= 0 ? '+' : '') + basketPrime.toFixed(1) + ' pts' : '—',
-                accent: basketPrime == null ? 'var(--text-soft)' : basketPrime >= 0 ? 'var(--pos)' : 'var(--neg)',
+                accent: reading ? reading.color : 'var(--text-soft)',
                 hint: "Prime de dispersion = ρ implicite de l'indice − ρ̂ réalisée du panier. Positive = le marché price la corrélation plus cher que celle observée." },
               { label: 'ρ implicite', value: anchorRho != null ? anchorRho.toFixed(2) : '—', accent: 'var(--info)',
                 hint: `Corrélation implicite de ${list.index_symbol} à ${dur} j (formule CBOE, IV vega-pondérées). C'est l'ancre qui a servi à scorer chaque action de cette liste.` },
@@ -388,14 +389,14 @@ function ListDetail({ listId, onNav, onScore, addToast, mode, duration }) {
             ].map(m => <MetricCard key={m.label} {...m} />)}
           </div>
           {basketPrime != null && (
-            <div style={{ padding: '10px 16px', borderLeft: `3px solid ${basketPrime >= 2 ? 'var(--pos)' : basketPrime >= 0 ? 'var(--warn)' : 'var(--neg)'}`, background: 'var(--bg-card)', borderRadius: '0 var(--radius) var(--radius) 0', font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>
-              <strong style={{ font: 'var(--type-title)', color: basketPrime >= 2 ? 'var(--pos)' : basketPrime >= 0 ? 'var(--warn)' : 'var(--neg)' }}>
-                {basketPrime >= 2 ? 'FAVORABLE' : basketPrime >= 0 ? 'NEUTRE' : 'DÉFAVORABLE'}
-              </strong>
+            <div style={{ padding: '10px 16px', borderLeft: `3px solid ${reading.color}`, background: 'var(--bg-card)', borderRadius: '0 var(--radius) var(--radius) 0', font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>
+              <strong style={{ font: 'var(--type-title)', color: reading.color, textTransform: 'uppercase' }}>{reading.label}</strong>
               {' — '}
-              {basketPrime >= 0
-                ? `le marché price la corrélation ${basketPrime.toFixed(1)} points au-dessus de celle réalisée par ce panier : c'est le sens favorable à une dispersion (vendre l'indice, acheter les composants).`
-                : `la corrélation réalisée de ce panier dépasse celle que price le marché de ${Math.abs(basketPrime).toFixed(1)} points : la prime joue contre une dispersion en ce moment.`}
+              {reading.key === 'defavorable'
+                ? `la corrélation réalisée de ce panier dépasse celle que price le marché de ${Math.abs(basketPrime).toFixed(1)} points : la prime joue contre une dispersion en ce moment.`
+                : `le marché price la corrélation ${basketPrime.toFixed(1)} points au-dessus de celle réalisée par ce panier : ${reading.key === 'favorable'
+                  ? "c'est le sens favorable à une dispersion (vendre l'indice, acheter les composants)."
+                  : `le bon sens pour une dispersion, mais une prime sous ${window.DXPremium.COST_PTS} points ne paie pas les frais d'exécution.`}`}
               <span style={{ color: 'var(--text-dim)' }}> Mesuré, pas garanti — la prime peut se retourner.</span>
             </div>
           )}

@@ -41,13 +41,15 @@ import '../js/screens/HintDot.jsx';         // window.HintDot (infobulles « ? �
 import '../project/_ds_bundle.js';
 
 // 4) Référentiel statique, client API, store/préchargeur, logique pure partagée.
-import '../js/data.js';             // window.DXIndices, DXProxy, DXExpiry, DXLocalLists (aucune donnée de marché)
+import '../js/lib/market-hours.js';   // window.DXMarket : horaires, jours fériés, horloge de New York
+import '../js/lib/expiry.js';   // window.DXExpiry : jours restants, échéance passée ou non (source unique, partagée avec le serveur)
+import '../js/data.js';             // window.DXIndices, DXProxy, DXLocalLists (aucune donnée de marché)
 import '../js/api.js';
+import '../js/lib/premium.js';   // window.DXPremium : seuil et verdict de la prime de corrélation (source unique, partagée avec le serveur)
 import '../js/lib/score-model.js';   // window.DXScoreModel : seuils, signal, couleur et texte de chaque modèle de score
 import '../js/lib/alt-score.js';   // window.DXAltScore : score ALT cross-sectionnel (idio réalisée − coût), utilisé par store.js
 import '../js/store.js';
 import '../js/notif-store.js';   // window.DXNotifStore (store partagé des notifications, cloud)
-import '../js/lib/market-hours.js';
 import '../js/lib/corr-skew-data.js';   // window.DXSkewComp : skew moyen par composant → skew de corrélation ajusté à la liste
 import '../js/lib/corr-cost-data.js';   // window.DXCostComp : coût d'exécution réel par composant (repli + référence historique du spread)
 import '../js/lib/corr-baseline-data.js';   // window.DXCorrBaseline : quantiles historiques de la prime de corrélation (Correlation Lab + Construction)

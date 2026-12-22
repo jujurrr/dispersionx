@@ -7,6 +7,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import '../js/lib/market-hours.js';
+import '../js/lib/expiry.js';   // le VRAI décompte des jours : une imitation masquait le jour de trop
 
 // js/api.js est un IIFE navigateur : on lui fabrique un window minimal.
 function loadApi() {
@@ -23,6 +25,7 @@ function loadApi() {
     localStorage,
     addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
     CustomEvent: class { constructor(t) { this.type = t; } },
+    DXExpiry: globalThis.DXExpiry,
   };
   win.window = win;
   const ctx = vm.createContext({

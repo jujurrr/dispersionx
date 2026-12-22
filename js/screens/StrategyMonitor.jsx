@@ -47,7 +47,9 @@ function StrategyMonitor({ mode, lists, onNav, addToast, listId }) {
     ? <window.DXLoader title="Chargement des stratégies" steps={['Récupération de vos constructions…', 'Grecs recalculés au DTE restant…']} />
     : <div style={{ padding: 80, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>Chargement…</div>;
 
-  const rows = strats.map(s => ({ s, m: DXApi.strategyMetrics(s) }));
+  // En cours d'abord ; les expirées suivent, hors des totaux (leurs options n'existent plus).
+  const rows = strats.map(s => ({ s, m: DXApi.strategyMetrics(s) })).sort((a, b) => a.m.expired - b.m.expired);
+  const active = rows.filter(r => !r.m.expired), nExpired = rows.length - active.length;
 
   // ── En-tête commun ──
   const Header = (
@@ -82,8 +84,8 @@ function StrategyMonitor({ mode, lists, onNav, addToast, listId }) {
     </div>
   );
 
-  const totalPrem = rows.reduce((a, r) => a + r.m.netPremium, 0);
-  const totalVega = rows.reduce((a, r) => a + r.m.netVega, 0);
+  const totalPrem = active.reduce((a, r) => a + r.m.netPremium, 0);
+  const totalVega = active.reduce((a, r) => a + r.m.netVega, 0);
   const nAlerts   = rows.filter(r => r.m.alert).length;
 
   return (
@@ -98,10 +100,10 @@ function StrategyMonitor({ mode, lists, onNav, addToast, listId }) {
 
       {/* Synthèse portefeuille */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
-        <MetricCard label="Stratégies suivies" value={String(rows.length)} accent="var(--accent)"
-          hint="Nombre de constructions (dispersions) que vous suivez ici." />
+        <MetricCard label="Stratégies en cours" value={String(active.length)} unit={nExpired ? `· ${nExpired} expirée${nExpired > 1 ? 's' : ''}` : ''} accent="var(--accent)"
+          hint="Constructions dont l'échéance est à venir. Les totaux ci-contre ne comptent qu'elles." />
         <MetricCard label="Prime nette cumulée" value={fmtS(totalPrem) + ' ' + dxSym()} accent="var(--info)"
-          hint={'Somme des primes d\'entrée de toutes vos stratégies. ' + (totalPrem >= 0 ? 'Ici : crédit net (encaissé à l\'ouverture).' : 'Ici : débit net (payé pour être long dispersion).')} />
+          hint={'Somme des primes d\'entrée de vos stratégies en cours. ' + (totalPrem >= 0 ? 'Ici : crédit net (encaissé à l\'ouverture).' : 'Ici : débit net (payé pour être long dispersion).')} />
         <MetricCard label="Vega net cumulé" value={fmtS(totalVega) + ' ' + dxSym() + '/1%'} accent={Math.abs(totalVega) < VEGA_NEUTRAL ? 'var(--pos)' : 'var(--warn)'}
           hint="Sensibilité totale à la volatilité, en $ pour +1 point d'IV. Proche de 0 = position équilibrée en vol ; élevé = exposée à un mouvement de volatilité." />
         <MetricCard label="Alertes actives" value={String(nAlerts)} accent={nAlerts ? 'var(--warn)' : 'var(--pos)'}
@@ -129,11 +131,11 @@ function StrategyMonitor({ mode, lists, onNav, addToast, listId }) {
                   <td style={{ padding: '12px 16px' }}>
                     <div style={{ font: 'var(--type-title)', fontWeight: 700, color: 'var(--accent-hover)' }}>{m.name}</div>
                     <div style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', marginTop: 2 }}>
-                      {r.s.nIndex || 1} contrat(s) {r.s.index} short · construit il y a {m.daysSince}j{m.alert && <span style={{ color: 'var(--warn)' }}> · {m.alert}</span>}
+                      {r.s.nIndex || 1} contrat(s) {r.s.index} short · construit il y a {m.daysSince}j{m.expired && ` · expirée le ${window.DXExpiry.fmtExpiry(m.expiry)}`}{m.alert && <span style={{ color: 'var(--warn)' }}> · {m.alert}</span>}
                     </div>
                   </td>
                   <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: 'var(--text-soft)' }}>{m.nComp}</td>
-                  <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: m.dte < 12 ? 'var(--neg-bright)' : 'var(--text-soft)' }}>{m.dte}j</td>
+                  <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data-sm)', color: m.expired ? 'var(--text-dim)' : m.dte < 12 ? 'var(--neg-bright)' : 'var(--text-soft)' }}>{m.expired ? '—' : m.dte + 'j'}</td>
                   <td style={{ padding: '12px 16px', textAlign: 'right', font: 'var(--type-data)', color: m.netPremium >= 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>{fmtS(m.netPremium)} {dxSym()}</td>
                   {/* Vega en alerte SEULEMENT si la structure prétend le neutraliser
                       (sinon il est libre par choix — cf. strategyMetrics.neutralised). */}

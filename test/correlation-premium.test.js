@@ -155,11 +155,12 @@ test('Correlation Lab : l’historique affiché n’a d’implicite que là où 
 
 /* ── 4. Les alertes par e-mail ───────────────────────────────────────────── */
 
-test('alerte : e-mail seulement si la corrélation est chère ET la prime positive', async () => {
+test('alerte : e-mail seulement si la corrélation est chère ET la prime paie les frais', async () => {
   const row = { id: 1, user_id: 'u', email: 'x@y.z', index_symbol: 'SPX', threshold: 80, triggered_at: null };
-  const go = async (current) => { const n = network({ rows: [row], onAlert: () => ({ current }) }); const r = await (await alerts(new Request('https://site.test/api/alerts/run?key=cle'))).json(); return { ...n, ...r }; };
-  assert.equal((await go({ percentile: 96, prime: -13, verdict: 'x' })).mails.length, 0, 'le cas réel du 22/12/2026 : 96e percentile affiché, prime de −13 points');
-  const hit = await go({ percentile: 88, prime: 7.4, verdict: 'Corrélation chère et prime positive' });
+  const go = async (x) => { const current = { ...x, ...correlationVerdict(x) }, n = network({ rows: [row], onAlert: () => ({ current }) }); const r = await (await alerts(new Request('https://site.test/api/alerts/run?key=cle'))).json(); return { ...n, ...r }; };
+  assert.equal((await go({ percentile: 96, prime: -13 })).mails.length, 0, 'le cas réel du 22/12/2026 : 96e percentile affiché, prime de −13 points');
+  assert.equal((await go({ percentile: 90, prime: 1.5 })).mails.length, 0, 'prime trop mince : l’écran dit « Neutre », pas d’e-mail');
+  const hit = await go({ percentile: 88, prime: 7.4 });
   assert.equal(hit.fired, 1);
   assert.match(hit.mails[0].html, /7\.4 points/);
 });
