@@ -1,8 +1,10 @@
-// Cache d'IV PARTAGÉ (Supabase) — indépendant de la région Vercel.
-// Problème résolu : le cache CDN de /api/iv est PAR RÉGION ; si une région
-// n'arrive pas à joindre le Cboe (throttling), elle retombe sur l'estimation
-// HV×1.15. Ici, dès qu'UNE région récupère un symbole, il est stocké dans
-// Supabase et TOUTES les régions le lisent (IV réelle, fiable, ~15 min).
+// Cache PARTAGÉ (Supabase, table iv_cache) — indépendant de la région Vercel.
+// Le cache CDN est PAR RÉGION alors que le quota des sources est commun à tout le
+// site : dès qu'UNE région a téléchargé une donnée, elle est stockée ici et TOUTES
+// la relisent, au lieu de la re-télécharger ou de retomber sur une estimation.
+//
+// La clé va dans la colonne `symbol`, avec dte=0 : « ATM:AAPL » (surface d'options),
+// « EARN:AAPL » (prochain résultat), « IMPCORR:… » (corrélation implicite).
 //
 // Non-cassant : sans SUPABASE_SERVICE_KEY (variable d'env serveur), le cache
 // est désactivé et le comportement actuel est conservé. Écritures via la clé
@@ -10,45 +12,11 @@
 
 const BASE = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
 const KEY  = process.env.SUPABASE_SERVICE_KEY || '';
-const TTL_MS = 15 * 60 * 1000;   // fraîcheur = délai Cboe (15 min)
 const enabled = !!(BASE && KEY);
 
-export async function ivCacheGet(symbol, dte) {
-  if (!enabled) return null;
-  try {
-    const r = await fetch(
-      `${BASE}/rest/v1/iv_cache?symbol=eq.${encodeURIComponent(symbol)}&dte=eq.${dte}&select=payload,fetched_at`,
-      { headers: { apikey: KEY, Authorization: `Bearer ${KEY}` }, signal: AbortSignal.timeout(3000) }
-    );
-    if (!r.ok) return null;
-    const rows = await r.json();
-    const row = Array.isArray(rows) ? rows[0] : null;
-    if (!row || !row.payload) return null;
-    if (Date.now() - new Date(row.fetched_at).getTime() > TTL_MS) return null;   // périmé
-    return row.payload;
-  } catch { return null; }
-}
-
-export async function ivCacheSet(symbol, dte, payload) {
-  if (!enabled || !payload) return;
-  try {
-    await fetch(`${BASE}/rest/v1/iv_cache`, {
-      method: 'POST',
-      headers: {
-        apikey: KEY, Authorization: `Bearer ${KEY}`,
-        'Content-Type': 'application/json',
-        Prefer: 'resolution=merge-duplicates',   // upsert sur (symbol, dte)
-      },
-      body: JSON.stringify({ symbol, dte, payload, fetched_at: new Date().toISOString() }),
-      signal: AbortSignal.timeout(3000),
-    });
-  } catch { /* best-effort : un échec d'écriture ne casse rien */ }
-}
-
-// ── Cache générique (même table iv_cache, dte=0) pour des payloads non-IV avec
-//    un TTL au choix — ex. calendrier earnings global. Clé = `key` (sentinelle,
-//    pas un vrai symbole). ─────────────────────────────────────────────────────
-export async function kvCacheGet(key, ttlMs) {
+// Lecture brute → { payload, at } (at = date d'écriture, ms) ou null. L'appelant juge
+// lui-même de la fraîcheur.
+export async function kvCacheRead(key) {
   if (!enabled) return null;
   try {
     const r = await fetch(
@@ -57,10 +25,12 @@ export async function kvCacheGet(key, ttlMs) {
     );
     if (!r.ok) return null;
     const row = (await r.json())?.[0];
-    if (!row || !row.payload) return null;
-    if (Date.now() - new Date(row.fetched_at).getTime() > ttlMs) return null;   // périmé
-    return row.payload;
+    return row && row.payload ? { payload: row.payload, at: new Date(row.fetched_at).getTime() } : null;
   } catch { return null; }
+}
+export async function kvCacheGet(key, ttlMs) {
+  const hit = await kvCacheRead(key);
+  return hit && Date.now() - hit.at <= ttlMs ? hit.payload : null;
 }
 export async function kvCacheSet(key, payload) {
   if (!enabled || !payload) return;

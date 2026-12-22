@@ -1,15 +1,15 @@
 // POST /api/stocks/auto-score
 // Body: { index_symbol, stock_symbol, duration_days }
-// Score de dispersion : IV réelles Cboe (via /api/iv, cache CDN 15 min),
-// clôtures Cboe (repli Yahoo) pour HV/ρ/beta, repli MarketData si token.
+// Score de dispersion : IV réelles des options cotées (cache partagé 15 min),
+// clôtures pour HV/ρ/beta, repli MarketData si token.
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
 
-// cboeIvBundle appelé DIRECTEMENT (en mémoire) : il lit d'abord le cache Supabase
+// ivBundle appelé DIRECTEMENT (en mémoire) : il lit d'abord le cache Supabase
 // partagé (fiable inter-région) et évite le saut HTTP interne vers /api/iv qui
 // échouait dans certaines régions (→ 502 → estimation 128).
-import { fetchClosesSmart, cboeIvBundle } from '../_lib/cboe.js';
+import { fetchClosesSmart, ivBundle } from '../_lib/market-data.js';
 import { proxyEtf } from '../_lib/proxy-scale.js';
 import { kvCacheGet, kvCacheSet } from '../_lib/iv-cache.js';
 import { recordIv, ivRankFromHistory } from '../_lib/iv-history.js';
@@ -163,22 +163,26 @@ export default async (req) => {
   const mdTok  = process.env.MARKETDATA_API_TOKEN;
   const T = duration / 365;
 
-  const [stockData, idxData, ivCboe, ivIdxCboe, earnRes] = await Promise.all([
-    fetchBarsData(sym),
+  // Le dernier cours des clôtures sert à choisir les strikes : une requête de moins par
+  // titre sur le quota d'options — décisif quand le site score un indice entier.
+  const barsP = fetchBarsData(sym);
+  const [stockData, idxData, ivOpt, ivIdx, earnRes] = await Promise.all([
+    barsP,
     fetchBarsData(idxEtf),
-    cboeIvBundle(sym, duration).catch(() => null),
-    cboeIvBundle(indexSym, duration).catch(() => null),
+    barsP.then(b => ivBundle(sym, duration, { spot: b?.lastClose })).catch(() => null),
+    ivBundle(indexSym, duration).catch(() => null),
     getNextEarnings(sym, process.env.FINNHUB_API_KEY),
   ]);
 
   if (!stockData) return Response.json({ error: 'no_price_data', symbol: sym }, { status: 502 });
 
-  // IV : Cboe (réelle, différée 15 min) → MarketData (si token) → HV×1.15
-  const ivMD  = ivCboe?.iv == null ? await fetchIVFromMD(sym, duration, mdTok) : null;
-  const price = ivCboe?.spot ?? stockData.lastClose;
+  // IV : options cotées (réelle, différée 15 min) → MarketData (si token) → HV×1.15
+  const ivMD  = ivOpt?.iv == null ? await fetchIVFromMD(sym, duration, mdTok) : null;
+  const price = ivOpt?.spot ?? stockData.lastClose;
   const hv  = stockData.hv ?? 25;
-  const iv    = ivCboe?.iv ?? ivMD ?? Number((hv * 1.15).toFixed(1));
-  const ivSrc = ivCboe?.iv != null ? 'cboe_delayed' : (ivMD != null ? 'marketdata' : 'estimated_from_hv');
+  const iv    = ivOpt?.iv ?? ivMD ?? Number((hv * 1.15).toFixed(1));
+  const ivSrc = ivOpt?.iv != null ? ivOpt.source : (ivMD != null ? 'marketdata' : 'estimated_from_hv');
+  const ivStale = !!ivOpt?.stale;   // vraie IV, mais d'un jour antérieur (source momentanément injoignable)
 
   // Corrélation réalisée sur la fenêtre COURTE (horizon du trade), pas sur 1 an.
   const rho  = idxData?.rets ? Number((pearson(stockData.rets.slice(-CORR_WINDOW), idxData.rets.slice(-CORR_WINDOW)) ?? 0.55).toFixed(3)) : 0.55;
@@ -197,9 +201,9 @@ export default async (req) => {
   const hvNow  = stockData.hvNow ?? hv;
   const estRank = hvMaxR > hvMinR ? Math.round(Math.max(0, Math.min(100, (hvNow - hvMinR) / (hvMaxR - hvMinR) * 100))) : 50;
 
-  // Enregistre le point d'IV du jour (si IV réelle) puis lit le vrai rang 52 s.
+  // Enregistre le point d'IV du jour (si IV réelle du jour) puis lit le vrai rang 52 s.
   // Non-bloquant : Supabase/table indispo → null → on garde l'estimé.
-  if (ivSrc === 'cboe_delayed') recordIv(sym, iv).catch(() => {});
+  if (ivOpt?.iv != null && !ivStale) recordIv(sym, iv).catch(() => {});
   const trueRankRes = await ivRankFromHistory(sym, iv).catch(() => null);
   const TRUE_MIN_FOR_SCORE = 60;   // ≥ ~3 mois de snapshots pour piloter le score
   const trueOk = !!(trueRankRes && !trueRankRes.insufficient && trueRankRes.n_days >= TRUE_MIN_FOR_SCORE);
@@ -216,7 +220,7 @@ export default async (req) => {
   const ivTab = IV_RANK_TABLE[sym];
   const ivTi  = duration <= 45 ? 0 : duration <= 75 ? 1 : 2;      // tenors [30, 60, 90]
   let snapRank = null;
-  if (ivTab && ivSrc === 'cboe_delayed' && ivTab.mx[ivTi] > ivTab.mn[ivTi]) {
+  if (ivTab && ivOpt?.iv != null && ivTab.mx[ivTi] > ivTab.mn[ivTi]) {
     // (clampS est déclaré plus bas — const n'est pas hoisté, on borne à la main ici.)
     snapRank = Math.round(Math.max(0, Math.min(100, (iv - ivTab.mn[ivTi]) / (ivTab.mx[ivTi] - ivTab.mn[ivTi]) * 100)));
   }
@@ -292,11 +296,11 @@ export default async (req) => {
   const idioVol   = hv * Math.sqrt(Math.max(0, 1 - rho * rho));               // points de vol annualisés
   const idioScore = Math.round(clampS(idioVol * 2.2));                        // ~25 %→55, ~45 %→99
 
-  // Liquidité RÉELLE des options : spread bid/ask du straddle ATM (chaîne Cboe),
-  // en % du mid. Serré = liquide. Le PRIX n'est PAS un proxy de liquidité (les
-  // noms illiquides ont souvent un prix élevé) → on ne l'utilise plus. Repli
-  // neutre-bas si options non cotées (nom peu tradeable).
-  const atmSpreadPct = (ivCboe?.greeks?.spreadPct != null && ivCboe.greeks.spreadPct > 0) ? ivCboe.greeks.spreadPct : null;
+  // Liquidité RÉELLE des options : spread bid/ask du straddle ATM, en % du mid.
+  // Serré = liquide. Le PRIX n'est PAS un proxy de liquidité (les noms illiquides
+  // ont souvent un prix élevé) → on ne l'utilise plus. Repli neutre-bas si options
+  // non cotées (nom peu tradeable).
+  const atmSpreadPct = ivOpt?.greeks?.spreadPct > 0 ? ivOpt.greeks.spreadPct : null;
   const liqScore     = atmSpreadPct != null ? Math.round(clampS(100 - atmSpreadPct * 3.5)) : 45;
 
   const W = { correlation: 0.45, iv_rank: 0.20, event: 0.15, idio: 0.10, liquidity: 0.10 };
@@ -359,10 +363,10 @@ export default async (req) => {
     vol_attractive:     { score: ivRankScore,  reason: `IV rank ${ivRank}% — IV ${iv.toFixed(1)}% vs HV ${hv.toFixed(1)}% (${ivRank <= 40 ? "vol bon marché à l'achat" : ivRank >= 65 ? "vol chère à l'achat" : 'vol moyenne'})` },
     earnings_catalyst:  { score: evScore,      reason: evReason },
     idio_vol:           { score: idioScore,    reason: `Vol idio ${idioVol.toFixed(0)}% (HV ${hv.toFixed(0)}% × √(1−ρ²)) — mouvement propre, indépendant de l'indice` },
-    liquidity:          { score: liqScore,     reason: atmSpreadPct != null ? `Spread straddle ATM ${atmSpreadPct.toFixed(1)}% (réel Cboe) — ${atmSpreadPct <= 3 ? 'liquide' : atmSpreadPct <= 8 ? 'moyen' : 'large / illiquide'}` : 'Options non cotées — liquidité incertaine' },
+    liquidity:          { score: liqScore,     reason: atmSpreadPct != null ? `Spread straddle ATM ${atmSpreadPct.toFixed(1)}% (réel) — ${atmSpreadPct <= 3 ? 'liquide' : atmSpreadPct <= 8 ? 'moyen' : 'large / illiquide'}` : 'Options non cotées — liquidité incertaine' },
   };
 
-  // Coût d'exécution. On utilise le spread bid/ask RÉEL du straddle ATM (chaîne Cboe) dès qu'il
+  // Coût d'exécution. On utilise le spread bid/ask RÉEL du straddle ATM dès qu'il
   // est coté — il est déjà calculé plus haut pour le sous-score de liquidité, il n'y a aucune
   // raison de lui préférer une formule. Repli sur une estimation quand le nom n'est pas coté :
   // spread plus large pour les noms chers en vol et peu liquides (proxy de liquidité = prix).
@@ -393,7 +397,7 @@ export default async (req) => {
   //    présents. A = tout réel · B = IV réelle mais ≥ 1 proxy · C = IV estimée
   //    (base fragile). Rend explicite qu'un score sur repli ≠ un score en données
   //    réelles — au lieu de les présenter avec la même autorité. ──
-  const ivReal     = ivSrc === 'cboe_delayed' || ivSrc === 'marketdata';
+  const ivReal     = ivSrc !== 'estimated_from_hv';
   const implReal   = rhoImplSrc === 'basket_cboe';
   const spreadReal = atmSpreadPct != null;
   const confTier   = !ivReal ? 'C' : (implReal && spreadReal ? 'A' : 'B');
@@ -401,7 +405,7 @@ export default async (req) => {
     tier: confTier,
     label: confTier === 'A' ? 'Données réelles' : confTier === 'B' ? 'Proxy partiel' : 'Repli (estimé)',
     details: [
-      `IV : ${ivReal ? (ivSrc === 'cboe_delayed' ? 'réelle Cboe' : 'réelle MarketData') : 'estimée (HV×1.15)'}`,
+      `IV : ${!ivReal ? 'estimée (HV×1.15)' : ivSrc === 'marketdata' ? 'réelle MarketData' : `réelle Alpaca${ivStale ? ` (du ${String(ivOpt.asof).slice(0, 10)}, source momentanément injoignable)` : ''}`}`,
       `ρ implicite : ${implReal ? 'réelle du panier' : 'défaut 0.65'}`,
       `Spread options : ${spreadReal ? 'réel (chaîne ATM)' : 'estimé'}`,
       `IV Rank : ${ivRankMethod === 'true_iv' ? `réel (${ivHistoryDays} j)` : ivRankMethod === 'true_iv_snapshot' ? 'réel (plage 52 sem. mesurée)' : 'estimé (HV 1 an)'}`,
@@ -409,8 +413,8 @@ export default async (req) => {
   };
 
   // ── #0 Dataset de validation : log opportuniste du vecteur de signaux (IV
-  //    réelle uniquement, pour la qualité). Idempotent/jour. Non-bloquant. ──
-  if (ivReal) {
+  //    réelle DU JOUR uniquement, pour la qualité). Idempotent/jour. Non-bloquant. ──
+  if (ivReal && !ivStale) {
     recordSignal({
       symbol: sym, index_symbol: indexSym, duration,
       // Les deux modèles sont loggés : c'est ce qui permettra de trancher V1/V2 en FORWARD, sur
@@ -475,15 +479,15 @@ export default async (req) => {
             : `IV Rank ESTIMÉ (vol réalisée sur ~1 an) — pas encore d'historique d'IV suffisant${ivHistoryDays ? ` : ${ivHistoryDays} j accumulés` : ''}`,
       },
       // Grecs du straddle ATM (Black-Scholes) — désormais nourris par l'IV réelle.
-      // Strike/échéance réels de la chaîne Cboe quand disponibles.
+      // Strike/échéance réellement cotés quand disponibles.
       greeks: g ? {
         delta: Number(g.delta.toFixed(3)), gamma: Number(g.gamma.toFixed(5)),
         vega: Number(g.vega.toFixed(1)), theta: Number(g.theta.toFixed(1)),
-        strike: ivCboe?.greeks?.strike ?? Number(price.toFixed(0)),
-        expiry: ivCboe?.greeks?.expiry ?? expiryDate,
+        strike: ivOpt?.greeks?.strike ?? Number(price.toFixed(0)),
+        expiry: ivOpt?.greeks?.expiry ?? expiryDate,
       } : null,
     },
-    index: { symbol: indexSym, name: { SPX: 'S&P 500', NDX: 'Nasdaq 100', DJI: 'Dow Jones', CAC: 'CAC 40', DAX: 'DAX' }[indexSym] || indexSym, iv: ivIdxCboe?.iv ?? (idxData?.hv ? Number((idxData.hv * 1.1).toFixed(1)) : null), iv_source: ivIdxCboe?.iv != null ? 'cboe_delayed' : 'estimated_from_hv' },
-    metadata: { duration_days: duration, source: ivSrc === 'cboe_delayed' ? 'cboe+closes' : (ivSrc === 'marketdata' ? 'marketdata+closes' : 'closes_only') },
+    index: { symbol: indexSym, name: { SPX: 'S&P 500', NDX: 'Nasdaq 100', DJI: 'Dow Jones', CAC: 'CAC 40', DAX: 'DAX' }[indexSym] || indexSym, iv: ivIdx?.iv ?? (idxData?.hv ? Number((idxData.hv * 1.1).toFixed(1)) : null), iv_source: ivIdx?.iv != null ? ivIdx.source : 'estimated_from_hv' },
+    metadata: { duration_days: duration, source: ivReal ? `${ivSrc}+closes` : 'closes_only' },
   });
 };

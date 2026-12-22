@@ -19,7 +19,7 @@ sont à compléter. À conserver, dater et mettre à jour à chaque évolution.*
 | **Stripe** | Traitement des paiements (abonnement Pro) | Irlande / États-Unis | DPF + CCT ; PCI-DSS (aucune donnée carte chez l'éditeur) | ☐ à archiver |
 | **Resend** | Envoi d'e-mails d'alerte | États-Unis | CCT | ☐ à archiver |
 
-> **Ne sont PAS sous-traitants** (aucune donnée personnelle transmise) : les sources de données de marché **Cboe, Yahoo Finance, Finnhub** — les requêtes partent des serveurs de l'app, sans identifiant utilisateur.
+> **Ne sont PAS sous-traitants** (aucune donnée personnelle transmise) : les sources de données de marché **Alpaca, Yahoo Finance, Finnhub** — les requêtes partent des serveurs de l'app, sans identifiant utilisateur.
 
 ## 2. Transferts hors Union européenne
 

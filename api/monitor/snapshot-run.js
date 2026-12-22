@@ -1,9 +1,9 @@
 // GET /api/monitor/snapshot-run?key=SECRET — relevé des positions ouvertes.
 // À appeler par un cron externe (ex. cron-job.org). Cadence au choix : 1×/jour
 // après clôture US (historique quotidien) OU toutes les 15 min pendant la séance
-// (suivi intraday). 15 min = plancher utile (différé Cboe) ; plus fréquent =
+// (suivi intraday). 15 min = plancher utile (différé de la source) ; plus fréquent =
 // mêmes données. Pour CHAQUE position ouverte (cloud Supabase), reprend la
-// stratégie au marché réel Cboe et append un snapshot mark-to-market :
+// stratégie au marché réel et append un snapshot mark-to-market :
 //   { taken_at, total_pnl (vs entrée), daily_pnl (vs dernier relevé), net_vega,
 //     net_theta, dte, coverage, mtm:true }
 // puis COMPACTE l'historique (tout le jour + 1 clôture/jour antérieur) → le
@@ -14,7 +14,7 @@
 // (navigateur) non concernées : elles n'existent pas côté serveur.
 export const config = { runtime: 'edge' };
 
-import { repriceStrategy, cboeMarket, compactSnapshots } from '../_lib/reprice.js';
+import { repriceStrategy, liveMarket, compactSnapshots } from '../_lib/reprice.js';
 import { deltaDriftNotif, pnlNotif, insertNotif } from '../_lib/notify.js';
 
 const SB_BASE = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
@@ -57,13 +57,13 @@ export default async (req) => {
   if (!positions.length) return Response.json({ checked: 0, snapped: 0 });
 
   let snapped = 0, failed = 0, notified = 0;
-  // Séquentiel : ménage le CDN Cboe (throttlé) ; le cache 15 min partagé
+  // Séquentiel : ménage le quota de la source ; le cache 15 min partagé
   // dédoublonne les symboles récurrents entre positions.
   for (const p of positions) {
     const strategy = p.strategy;
     if (!strategy || !Array.isArray(strategy.components) || !strategy.components.length) continue;
     try {
-      const v = await repriceStrategy(strategy, cboeMarket);
+      const v = await repriceStrategy(strategy, liveMarket);
       const prev = lastMtmPnl(p.snapshots);
       // Total « rééquilibré à neutre » (estimé) si la position est couverte — le hedge
       // d'entrée figé sous-compte grossièrement la vraie couverture (cf. reprice.js).
@@ -83,7 +83,7 @@ export default async (req) => {
       const snaps = Array.isArray(p.snapshots) ? p.snapshots.slice() : [];
       snaps.push(snap);
       // Compaction : autorise une cadence intraday (jusqu'à 15 min, le plancher
-      // du différé Cboe) sans faire grossir le jsonb — tout le jour + 1 clôture
+      // du différé) sans faire grossir le jsonb — tout le jour + 1 clôture
       // par jour antérieur.
       const r = await sbPatchSnapshots(p.id, compactSnapshots(snaps));
       if (r && r.ok) snapped++; else failed++;

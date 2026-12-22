@@ -231,7 +231,7 @@ const DX_PRO_FLAGSHIPS = [
     title: 'Suivez vos stratégies au marché réel, jour après jour',
     tagline: 'Chaque position est valorisée en direct : P&L, grecs, évolution. Vous savez toujours où vous en êtes — et quand sortir.',
     points: [
-      'P&L mark-to-market (spot + IV réels Cboe)',
+      'P&L mark-to-market (spot + IV réels)',
       'Courbe d\'évolution + Δ vs entrée / vs veille',
       'Relevé automatique quotidien',
     ],

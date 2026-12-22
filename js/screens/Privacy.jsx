@@ -64,7 +64,7 @@ function Privacy({ onNav }) {
         <Li>{rich("**Supabase** — authentification et base de données (comptes, listes, stratégies, positions). Accès protégé par des règles de sécurité au niveau des lignes (RLS) : chacun n'accède qu'à ses propres données.")}</Li>
         <Li>{rich("**Vercel** — hébergement du site et des fonctions serveur.")}</Li>
         <Li>{rich("**Stripe** — traitement des paiements de l'abonnement Pro (nous ne voyons ni ne stockons vos données bancaires).")}</Li>
-        <Li>{rich("**Sources de données de marché** — Cboe (cotations différées 15 min), Yahoo Finance, Finnhub. Les requêtes partent de nos serveurs, pas de votre navigateur ; nous ne leur transmettons aucune donnée personnelle.")}</Li>
+        <Li>{rich("**Sources de données de marché** — Alpaca (cotations différées 15 min), Yahoo Finance, Finnhub. Les requêtes partent de nos serveurs, pas de votre navigateur ; nous ne leur transmettons aucune donnée personnelle.")}</Li>
         <Li>{rich("**Resend** — envoi d'e-mails d'alerte, uniquement si vous activez une alerte.")}</Li>
         <Li>{rich("**Vercel Web Analytics** — mesure d'audience sans cookie et sans identifiant personnel (pages vues, événements agrégés), servie depuis notre propre domaine. Aucune donnée n'est revendue ni recoupée entre sites.")}</Li>
       </ul>

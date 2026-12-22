@@ -204,14 +204,14 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
         DXApi.batchQuotes(tickers).catch(() => null),
         DXApi.getMarketCaps(tickers).catch(() => null),
         DXApi.getBatchVol(tickers, idxSym).catch(() => null),
-        // IV d'option RÉELLE Cboe par composant (même source que le reprix du suivi & le score).
+        // IV d'option RÉELLE par composant (même source que le reprix du suivi & le score).
         // Sert d'IV d'entrée → le mark-to-market compare enfin réel↔réel, plus proxy-HV↔réel.
         (DXApi.impliedCorrelation ? DXApi.impliedCorrelation(idxSym, tickers, null, duration).catch(() => null) : Promise.resolve(null)),
       ]);
       (quotes || []).forEach(r => { if (r?.ticker) priceMap[r.ticker] = parseFloat(r.price) || null; });
       (mcaps || []).forEach(r => { if (r?.ticker && r.mcap != null && r.mcap > 0) mcapMap[r.ticker] = r.mcap; });
       (volBatch?.results || []).forEach(r => { if (r?.ticker && !r.error) volLive[r.ticker] = r; });
-      // Vraie IV d'option Cboe par nom (repli sur le proxy HV si absente — non-cassant).
+      // Vraie IV d'option par nom (repli sur le proxy HV si absente — non-cassant).
       const realIvMap = {};
       if (impl && Array.isArray(impl.per_name)) impl.per_name.forEach(p => { if (p && p.ticker && p.iv > 0) realIvMap[p.ticker] = p.iv; });
 
@@ -225,13 +225,13 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
         const live = volLive[t];
         if (live) ['iv_est', 'hv30', 'beta'].forEach(k => { if (live[k] != null) v[k] = live[k]; });
         const price = priceMap[t] || 100;
-        // IV = vraie IV d'option Cboe (réelle, comme le suivi/le score) ; repli proxy HV si absente.
+        // IV = vraie IV d'option (réelle, comme le suivi/le score) ; repli proxy HV si absente.
         const iv = realIvMap[t] != null ? realIvMap[t] : (v.iv_est != null ? v.iv_est : 30);
         const hv = v.hv30  != null ? v.hv30  : 27;
         const beta = v.beta != null ? v.beta : 1.0;
         const mcap = mcapMap[t] != null ? mcapMap[t] : null;
         const weight = (weightMap[t] != null ? weightMap[t] : (idxWeights[t] != null ? idxWeights[t] : null));
-        // spread_pct = spread bid/ask RÉEL du straddle ATM (% du mid), mesuré sur la chaîne Cboe
+        // spread_pct = spread bid/ask RÉEL du straddle ATM (% du mid), mesuré sur les options cotées
         // à ~30 j. null si le nom n'est pas coté → le panneau de coût se replie sur DXCostComp.
         return { ticker: t, price, iv, hv, beta, mcap, sector: v.sector || 'Autre', weight, g: sg(price, iv, duration), spreadPct: live?.spread_pct ?? null };
       });
@@ -434,7 +434,7 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
   // 2022-2026, krachs inclus (backtest/NETCOST_REPORT.md). On le rend visible AVANT le trade.
   //
   // Source du spread, par ordre de préférence :
-  //   1. RÉEL du jour — chaîne Cboe (base.perTicker[].spreadPct, ~30 j)
+  //   1. RÉEL du jour — options cotées (base.perTicker[].spreadPct, ~30 j)
   //   2. Historique — window.DXCostComp (médiane 2022-2026) si le nom n'est pas coté
   //   3. Rien — la jambe est marquée non chiffrable et le total n'est PAS affiché (jamais de
   //      coût sous-estimé : l'utilisateur en tirerait la conclusion inverse de la bonne).
@@ -543,7 +543,7 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
   }, [base, sized, duration, fill, nIndex, implRho, indexSym, deltaHedge]);
 
   // ── Échéances COMMUNES à tous les sous-jacents, calculées 1× au chargement ──
-  // Dès que le panier est prêt, on récupère (sur la vraie chaîne d'options Cboe)
+  // Dès que le panier est prêt, on récupère (sur la vraie chaîne d'options)
   // les échéances cotées par TOUTES les actions, et on propose les 4 dates les
   // plus proches de 15/30/45/60 j. L'utilisateur choisit alors parmi des dates
   // déjà valables pour tout le monde → aucune vérification/ajustement ailleurs :
@@ -693,7 +693,7 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
   if (loading || !sized) return (
     window.DXLoader ? (
       <window.DXLoader title="Construction de la stratégie" steps={[
-        'Récupération des cours et de la volatilité réelle (Cboe)…',
+        'Récupération des cours et de la volatilité réelle…',
         'Calcul des grecs de chaque jambe (indice + composants)…',
         // Le dimensionnement dépend de la STRUCTURE choisie : annoncer « vega-neutre »
         // en gamma-flat ou theta-flat décrivait un calcul qui n'a pas lieu.
@@ -1188,7 +1188,7 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
 
           {/* Provenance — le coût affiché est-il réel ou historique ? */}
           <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 10, lineHeight: 1.5 }}>
-            Spreads : <strong style={{ color: costModel.nLive > 0 ? 'var(--pos-bright)' : 'var(--text-dim)' }}>{costModel.nLive} réel{costModel.nLive > 1 ? 's' : ''} (chaîne Cboe du jour)</strong>
+            Spreads : <strong style={{ color: costModel.nLive > 0 ? 'var(--pos-bright)' : 'var(--text-dim)' }}>{costModel.nLive} réel{costModel.nLive > 1 ? 's' : ''} (chaîne d'options du jour)</strong>
             {costModel.nHist > 0 && <> · {costModel.nHist} estimé{costModel.nHist > 1 ? 's' : ''} sur notre historique 2022-2026 (nom non coté aujourd'hui)</>}.
             {' '}Mesurés à ~30 j puis rapportés à {duration} j par la déformation constatée du spread avec l'échéance.
             {costModel.premiumBurn != null && costModel.premiumBurn > 0 && <> Ce coût représente <strong style={{ color: 'var(--warn-bright)' }}>{Math.round(costModel.premiumBurn * 100)} %</strong> de la prime nette encaissée.</>}

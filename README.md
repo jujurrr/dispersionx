@@ -37,7 +37,7 @@ maquettes de design d'origine).
 - `js/` — front-end : écrans (`js/screens/*.jsx`), client API (`js/api.js`),
   données de démo (`js/data.js`), logique pure partagée (`js/lib/*.js`).
 - `api/` — fonctions serverless **Vercel** (edge), avec la logique métier dans
-  `api/_lib/` (Cboe, échelles proxy…).
+  `api/_lib/` (données de marché, échelles proxy…).
 - `netlify/functions/` — **miroir** des fonctions : de simples ré-exports des
   handlers `api/` (sauf `correlation-matrix.mjs`, copie autonome).
 - `test/`, `scripts/`, `.github/workflows/` — tests, vérification JSX, CI.

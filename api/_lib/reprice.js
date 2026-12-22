@@ -1,5 +1,5 @@
 // Reprise (mark-to-market) d'une stratégie de dispersion à partir des données
-// RÉELLES Cboe différées (spot + IV ATM par jambe). Utilisé par :
+// RÉELLES différées (spot + IV ATM par jambe). Utilisé par :
 //   • POST /api/monitor/reprice        → reprise à la demande (bouton Snapshot)
 //   • GET  /api/monitor/snapshot-run   → cron quotidien qui append un snapshot
 //
@@ -18,7 +18,7 @@
 // Les composants européens (CAC/DAX) n'ont pas d'options US : leur jambe
 // retombe sur une reprise purement temporelle (√T) et est marquée non couverte.
 
-import { cboeIvBundle } from './cboe.js';
+import { ivBundle } from './market-data.js';
 import { proxyEtf } from './proxy-scale.js';
 import { bsStraddle } from './bs.js';
 
@@ -278,12 +278,13 @@ export async function repriceStrategy(strategy, getMarket, now = Date.now()) {
   };
 }
 
-// Implémentation réseau par défaut : IV/spot ATM réels via la chaîne Cboe
-// (cache partagé 15 min). Retourne { spot, iv } | null.
-export async function cboeMarket(symbol, dte) {
+// Implémentation réseau par défaut : IV/spot ATM réels (cache partagé 15 min).
+// Retourne { spot, iv } | null. Une donnée resservie pendant une panne de la source
+// (`stale`) est refusée : un P&L « au marché » ne doit pas reposer sur le cours d'hier.
+export async function liveMarket(symbol, dte) {
   try {
-    const b = await cboeIvBundle(symbol, dte);
-    if (b && b.spot > 0 && b.iv > 0) return { spot: b.spot, iv: b.iv };
+    const b = await ivBundle(symbol, dte);
+    if (b && !b.stale && b.spot > 0 && b.iv > 0) return { spot: b.spot, iv: b.iv };
   } catch { /* indisponible → jambe non couverte */ }
   return null;
 }

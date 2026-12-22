@@ -177,7 +177,7 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
                   ce coût impossible à rater dès qu'il est élevé, indépendamment du modèle de score. */}
               {scoring.spread_pct_real != null && scoring.spread_pct_real > 8 && (
                 <WarningPanel tone={scoring.spread_pct_real > 15 ? 'neg' : 'warn'}>
-                  Coût d'exécution <strong>{scoring.spread_pct_real > 15 ? 'très élevé' : 'élevé'}</strong> — le spread bid/ask du straddle ATM vaut <strong>{scoring.spread_pct_real.toFixed(0)} % du prix</strong>{scoring.cost_source === 'estimated' ? ' (estimé — options peu ou pas cotées)' : ' (réel Cboe)'}. C'est le facteur qui <strong>décide du P&L net</strong> : à ce niveau, une dispersion sur ce nom peut être <strong>non rentable net de frais</strong>, même avec un bon score. Le score classe l'apport à la dispersion, <strong>pas le coût de le trader</strong>.
+                  Coût d'exécution <strong>{scoring.spread_pct_real > 15 ? 'très élevé' : 'élevé'}</strong> — le spread bid/ask du straddle ATM vaut <strong>{scoring.spread_pct_real.toFixed(0)} % du prix</strong>{scoring.cost_source === 'estimated' ? ' (estimé — options peu ou pas cotées)' : ' (réel)'}. C'est le facteur qui <strong>décide du P&L net</strong> : à ce niveau, une dispersion sur ce nom peut être <strong>non rentable net de frais</strong>, même avec un bon score. Le score classe l'apport à la dispersion, <strong>pas le coût de le trader</strong>.
                 </WarningPanel>
               )}
 
@@ -315,7 +315,7 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
                   <strong style={{ color: scoring.corr_risk_premium > 0 ? 'var(--pos-bright)' : 'var(--neg-bright)' }}>
                     {scoring.corr_risk_premium > 0 ? '+' : ''}{(scoring.corr_risk_premium * 100).toFixed(0)} pts
                   </strong>{' '}
-                  (ρ implicite {scoring.rho_impl_source === 'basket_cboe' ? 'réelle Cboe' : 'défaut'} {(scoring.rho_implicit_final * 100).toFixed(0)}% − ρ réalisée {(scoring.rho_real_expected * 100).toFixed(0)}%)
+                  (ρ implicite {scoring.rho_impl_source === 'basket_cboe' ? 'réelle' : 'défaut'} {(scoring.rho_implicit_final * 100).toFixed(0)}% − ρ réalisée {(scoring.rho_real_expected * 100).toFixed(0)}%)
                 </div>
               )}
 
@@ -394,7 +394,7 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
               {/* Greeks (IBKR) */}
               {stock.greeks && (
                 <div style={{ padding: '12px 16px', background: 'var(--pos-soft)', border: '1px solid var(--pos)', borderRadius: 'var(--radius-lg)' }}>
-                  <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--pos-bright)', marginBottom: 8 }}>{stock.iv_source === 'ibkr' ? 'Grecs straddle · IBKR temps réel' : stock.iv_source === 'marketdata' ? 'Grecs straddle · MarketData temps réel' : stock.iv_source === 'alpaca' ? 'Grecs straddle · Alpaca temps réel' : 'Grecs straddle · estimés'}</div>
+                  <div style={{ font: 'var(--type-label)', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--pos-bright)', marginBottom: 8 }}>{stock.iv_source === 'ibkr' ? 'Grecs straddle · IBKR temps réel' : stock.iv_source === 'marketdata' ? 'Grecs straddle · MarketData différé' : stock.iv_source === 'alpaca' ? 'Grecs straddle · Alpaca différé 15 min' : 'Grecs straddle · estimés'}</div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8 }}>
                     {[
                       { l: 'Delta', v: stock.greeks.delta?.toFixed(3) },
@@ -485,7 +485,7 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
 
               {/* IV source */}
               <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', textAlign: 'center' }}>
-                Source IV : {stock.iv_source === 'ibkr' ? '✓ IBKR (réelle)' : stock.iv_source === 'marketdata' ? '✓ MarketData (réelle)' : stock.iv_source === 'alpaca' ? '✓ Alpaca (réelle)' : stock.iv_source === 'yahoo' ? '✓ Yahoo Finance (réelle)' : stock.iv_source === 'thetadata' ? '✓ ThetaData (réelle)' : stock.iv_source === 'estimated_from_hv' ? '⚠ Estimée depuis HV' : stock.iv_source || 'Inconnue'}
+                Source IV : {stock.iv_source === 'ibkr' ? '✓ IBKR (réelle)' : stock.iv_source === 'marketdata' ? '✓ MarketData (réelle)' : stock.iv_source === 'alpaca' ? '✓ Alpaca (réelle, différée 15 min)' : stock.iv_source === 'yahoo' ? '✓ Yahoo Finance (réelle)' : stock.iv_source === 'thetadata' ? '✓ ThetaData (réelle)' : stock.iv_source === 'estimated_from_hv' ? '⚠ Estimée depuis HV' : stock.iv_source || 'Inconnue'}
               </div>
             </div>
           );

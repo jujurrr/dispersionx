@@ -15,7 +15,7 @@ suivre en cas d'incident.
   reste en `localStorage` (rien côté serveur).
 - **Paiement** : Stripe (Checkout hébergé + webhook). Aucune donnée bancaire ne
   transite ni n'est stockée chez nous.
-- **Données de marché** : récupérées **côté serveur** (Cboe/Yahoo/Finnhub) ; le
+- **Données de marché** : récupérées **côté serveur** (Alpaca/Yahoo/Finnhub) ; le
   navigateur ne parle qu'à `/api` (même origine) et à Supabase.
 
 ## 2. Secrets — serveur vs public
@@ -28,6 +28,7 @@ suivre en cas d'incident.
 | `STRIPE_WEBHOOK_SECRET` | Serveur | Vérification de signature du webhook |
 | `ALERTS_KEY` / `WARM_KEY` | Serveur | Protège les endpoints cron (`?key=`) |
 | `BACKEND_URL` / `BACKEND_TOKEN` | Serveur | Proxy IBKR optionnel |
+| `ALPACA_API_KEY_ID` / `ALPACA_API_SECRET_KEY` | Serveur | Données d'options et cotations |
 | `MARKETDATA_API_TOKEN`, `RESEND_API_KEY` | Serveur | Replis données / e-mails |
 
 > **Règle d'or** : seules les variables préfixées `VITE_` finissent dans le
@@ -75,10 +76,10 @@ Appliqués à toutes les réponses :
 - Endpoints cron (`/api/alerts/run`, `/api/monitor/snapshot-run`) protégés par
   clé (`?key=`) et nécessitant la clé service.
 - `/api/monitor/reprice` valide la présence d'une stratégie et **borne** le
-  nombre de composants (anti-abus : une reprise = un appel Cboe par jambe).
+  nombre de composants (anti-abus : une reprise = un appel à la source par jambe).
 - Proxy `/api/ib/*` : hôte cible **fixe** (env) + refus de traversée de chemin.
-- Repli résilient sur le CDN Cboe (retries + backoff + cache) — pas de secret
-  exposé dans les erreurs.
+- Accès résilient aux sources de marché (retries + backoff + cache) — clés passées
+  en en-têtes, jamais dans les URL ni dans les erreurs.
 
 ## 7. Confidentialité
 

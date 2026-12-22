@@ -1,13 +1,13 @@
 // GET /api/indices/[symbol]/snapshot
 // Barres : Alpaca bars → Yahoo Finance bars
-// IV indice : RÉELLE via /api/iv (chaînes Cboe différées 15 min, cache CDN) ;
-// repli HV×1.1 marqué `iv_source: estimated` si le Cboe est injoignable.
+// IV indice : RÉELLE, lue sur les options de l'ETF proxy (différées 15 min) ;
+// repli HV×1.1 marqué `iv_source: estimated` si la source est injoignable.
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../../_lib/ratelimit.js';
 import { cleanSymbol } from '../../_lib/symbols.js';
 
-import { ivViaApi } from '../../_lib/cboe.js';
+import { ivBundle } from '../../_lib/market-data.js';
 import { PROXY_SCALE as PROXY } from '../../_lib/proxy-scale.js';
 
 const DATA_BASE = 'https://data.alpaca.markets';
@@ -133,9 +133,9 @@ export default async (req) => {
   let bars = null;
   let barSource = 'unknown';
 
-  // IV réelle (Cboe) + prix LIVE de l'ETF (etf_price) + INDICE réel (prix/variations
+  // IV réelle + prix LIVE de l'ETF (etf_price) + INDICE réel (prix/variations
   // affichés) — tout en parallèle des barres.
-  const ivPromise      = ivViaApi(new URL(req.url).origin, symbol, 30).catch(() => null);
+  const ivPromise      = ivBundle(symbol, 30).catch(() => null);
   const livePromise    = fetchEtfQuoteFinnhub(map.etf).catch(() => null);
   const idxTicker      = INDEX_YF[symbol];
   const idxBarsPromise = idxTicker ? getBarsYahoo(idxTicker).catch(() => null) : Promise.resolve(null);
@@ -155,7 +155,7 @@ export default async (req) => {
 
   const snap = computeSnapshot(bars, map.scale);
   const ivReal = await ivPromise;
-  if (ivReal?.iv != null) { snap.iv_est = ivReal.iv; snap.iv_source = 'cboe_delayed'; }
+  if (ivReal?.iv != null) { snap.iv_est = ivReal.iv; snap.iv_source = ivReal.source; }
   else snap.iv_source = 'estimated';
   // Spread bid/ask RÉEL du straddle ATM de l'ETF proxy (% du mid) : le coût d'exécution de la
   // jambe indice d'une dispersion. C'est la jambe BON MARCHÉ (SPY ~0,6 % vs ~12 % pour un
@@ -174,7 +174,7 @@ export default async (req) => {
   if (idxBars && idxBars.length >= 5) {
     const ix = computeSnapshot(idxBars, 1);   // scale = 1 → niveau réel de l'indice
     // Prix + variations RÉELS de l'indice (HV/IV laissés sur l'ETF proxy : entrées
-    // du scoring/IV Cboe — hors périmètre de la correction d'affichage).
+    // du scoring — hors périmètre de la correction d'affichage).
     snap.price   = ix.price;
     snap.change  = ix.change;
     snap.perf5d  = ix.perf5d;

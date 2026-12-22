@@ -120,12 +120,12 @@ function IbkrExportDialog({ strategy, onClose }) {
             {resolving ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 9, font: 'var(--type-caption)', lineHeight: 1.5, color: 'var(--text-soft)', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '9px 12px' }}>
                 <span className="dx-pulse" style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--warn)', flexShrink: 0 }} />
-                {t("Validation des strikes sur la chaîne d'options réelle (Cboe)…")} <span style={{ color: 'var(--text-dim)' }}>{t("(l'échéance est déjà cotée par tous les sous-jacents, fixée à la construction)")}</span>
+                {t("Validation des strikes sur la chaîne d'options réelle…")} <span style={{ color: 'var(--text-dim)' }}>{t("(l'échéance est déjà cotée par tous les sous-jacents, fixée à la construction)")}</span>
               </div>
             ) : (
               <div style={{ font: 'var(--type-caption)', lineHeight: 1.5, color: 'var(--text-muted)', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '9px 12px' }}>
                 {stats.validated === stats.optionSymbols ? (
-                  <><strong style={{ color: 'var(--pos-bright)' }}>{t('✓ {v}/{o} sous-jacents validés', { v: stats.validated, o: stats.optionSymbols })}</strong> {t("sur la chaîne d'options réelle (Cboe) — strikes et échéance réellement listés.")}</>
+                  <><strong style={{ color: 'var(--pos-bright)' }}>{t('✓ {v}/{o} sous-jacents validés', { v: stats.validated, o: stats.optionSymbols })}</strong> {t("sur la chaîne d'options réelle — strikes et échéance réellement listés.")}</>
                 ) : (
                   <><strong style={{ color: 'var(--text-soft)' }}>{t('{v}/{o} sous-jacents validés', { v: stats.validated, o: stats.optionSymbols })}</strong> {t("sur la chaîne d'options réelle. Les {n} {restants} (composants sans options US ou chaîne indisponible) utilisent le strike standard le plus proche — si TWS en rejette un, choisis le strike listé voisin.", { n: stats.approximated, restants: plur(stats.approximated, t('restant'), t('restants')) })}</>
                 )}

@@ -34,7 +34,7 @@ function Home({ onNav, lists, mode }) {
     window.DXLoader ? (
       <window.DXLoader title="Chargement des indices" steps={[
         'Niveaux et variations en temps quasi réel…',
-        'Volatilité implicite (Cboe, différé)…',
+        'Volatilité implicite (différée 15 min)…',
         'Composants et scores de dispersion…',
       ]} />
     ) : (

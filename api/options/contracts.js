@@ -3,31 +3,19 @@
 //   • l'échéance listée la plus proche de `expiry` (idéalement identique — la
 //     mensuelle standard existe pour toute action optionnable) ;
 //   • le strike ATM réel (le plus proche du spot) coté à cette échéance.
-// Source : chaîne d'options différée Cboe (mêmes contrats listés qu'IBKR pour
-// les options US). Sert à l'export IBKR What-If : on n'écrit dans le CSV que des
-// contrats qui existent vraiment → plus de lignes rejetées par TWS.
+// Source : surface ATM du site (échéances ≤ 200 j ; mêmes contrats listés qu'IBKR
+// pour les options US). Sert à l'export IBKR What-If : on n'écrit dans le CSV que
+// des contrats qui existent vraiment → plus de lignes rejetées par TWS.
 //
 // Réponse : { expiry, contracts: { SYM: { expiry:'YYYYMMDD', strike, spot } | null } }
 // Un symbole absent (option non listée aux US, ex. SAP.DE) ou indisponible
-// (throttling Cboe) → null : le client retombe alors sur le strike standard.
+// → null : le client retombe alors sur le strike standard.
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
 import { cleanSymbols } from '../_lib/symbols.js';
 
-import { fetchCboeChain } from '../_lib/cboe.js';
-
-// OCC : « …AAPL260821C00195000 » → 260821 (YYMMDD) + C/P + strike×1000 (8 chiffres).
-export function occParts(optStr) {
-  const m = String(optStr || '').match(/(\d{6})([CP])(\d{8})$/);
-  if (!m) return null;
-  const yy = 2000 + +m[1].slice(0, 2), mm = +m[1].slice(2, 4), dd = +m[1].slice(4, 6);
-  return {
-    exp8: `${yy}${String(mm).padStart(2, '0')}${String(dd).padStart(2, '0')}`,
-    expMs: Date.UTC(yy, mm - 1, dd),
-    strike: parseInt(m[3], 10) / 1000,
-  };
-}
+import { fetchSurface } from '../_lib/market-data.js';
 
 function exp8ToMs(e8) {
   const s = String(e8 || '');
@@ -35,27 +23,9 @@ function exp8ToMs(e8) {
   return Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8));
 }
 
-// Chaîne Cboe → Map exp8 -> { expMs, strikes:Set<number> } (échéances + strikes cotés).
-export function expMapOf(chain) {
-  const byExp = new Map();
-  if (!chain || !Array.isArray(chain.options)) return byExp;
-  for (const o of chain.options) {
-    const p = occParts(o.option);
-    if (!p) continue;
-    let e = byExp.get(p.exp8);
-    if (!e) byExp.set(p.exp8, e = { expMs: p.expMs, strikes: new Set() });
-    e.strikes.add(p.strike);
-  }
-  return byExp;
-}
-
-// Strike coté le plus proche du spot à une échéance donnée (ou null).
-function strikeAt(map, exp8, spot) {
-  const e = map.get(exp8);
-  if (!e) return null;
-  let strike = null, kd = Infinity;
-  for (const k of e.strikes) { const d = Math.abs(k - spot); if (d < kd) { kd = d; strike = k; } }
-  return strike;
+// Surface ATM → Map exp8 -> { expMs, strike } (échéances cotées + strike ATM de chacune).
+export function expMapOf(surface) {
+  return new Map(((surface && surface.exps) || []).map(e => [e.exp.replace(/-/g, ''), { expMs: Date.parse(e.exp), strike: e.k }]));
 }
 
 // Résout un contrat pour UN symbole : échéance listée la plus proche de la cible
@@ -68,13 +38,11 @@ function resolveFromMap(map, spot, targetExp8) {
     let bestD = Infinity;
     for (const [e8, e] of map) { const d = Math.abs(e.expMs - tMs); if (d < bestD) { bestD = d; chosen = e8; } }
   }
-  const strike = strikeAt(map, chosen, spot);
-  if (strike == null) return null;
-  return { expiry: chosen, strike, spot: Number(spot.toFixed(2)), exactExpiry: map.has(targetExp8) };
+  return { expiry: chosen, strike: map.get(chosen).strike, spot: Number(spot.toFixed(2)), exactExpiry: map.has(targetExp8) };
 }
-export function resolveOne(chain, targetExp8) {
-  if (!chain || !chain.spot) return null;
-  return resolveFromMap(expMapOf(chain), Number(chain.spot), targetExp8);
+export function resolveOne(surface, targetExp8) {
+  if (!surface || !surface.spot) return null;
+  return resolveFromMap(expMapOf(surface), Number(surface.spot), targetExp8);
 }
 
 // Échéance cotée par TOUS les symboles (intersection des exp8), la plus proche
@@ -111,7 +79,7 @@ export function commonExpiriesOf(maps) {
   return [...inter].sort();
 }
 
-// Cap de temps par symbole → l'endpoint reste borné même si le CDN Cboe traîne.
+// Cap de temps par symbole → l'endpoint reste borné même si la source traîne.
 function withTimeout(promise, ms) {
   return Promise.race([promise, new Promise(res => setTimeout(() => res(null), ms))]);
 }
@@ -123,12 +91,12 @@ export default async (req) => {
   const expiry = (q.get('expiry') || '').trim();
   if (!uniq.length) return Response.json({ error: 'no_symbols' }, { status: 400 });
 
-  // 1) Chaîne + parsing de chaque symbole (best-effort, borné en temps).
+  // 1) Surface de chaque symbole (best-effort, bornée en temps).
   const info = {};   // sym -> { map, spot } | null
   await Promise.all(uniq.map(async sym => {
     try {
-      const chain = await withTimeout(fetchCboeChain(sym, 7000), 9000);
-      info[sym] = (chain && chain.spot) ? { map: expMapOf(chain), spot: Number(chain.spot) } : null;
+      const surface = await withTimeout(fetchSurface(sym), 9000);
+      info[sym] = (surface && surface.spot) ? { map: expMapOf(surface), spot: Number(surface.spot) } : null;
     } catch { info[sym] = null; }
   }));
 
@@ -145,8 +113,7 @@ export default async (req) => {
     const x = info[sym];
     if (!x || !x.map.size) { contracts[sym] = null; continue; }
     if (common && x.map.has(common)) {
-      const strike = strikeAt(x.map, common, x.spot);
-      contracts[sym] = strike != null ? { expiry: common, strike, spot: Number(x.spot.toFixed(2)) } : null;
+      contracts[sym] = { expiry: common, strike: x.map.get(common).strike, spot: Number(x.spot.toFixed(2)) };
     } else {
       contracts[sym] = resolveFromMap(x.map, x.spot, expiry);
     }

@@ -1,12 +1,13 @@
 // GET /api/warm?key=SECRET — « réchauffeur » du cache d'IV.
 // À appeler toutes les ~10 min (cron externe gratuit, ex. cron-job.org).
-// Il re-télécharge en DOUCEUR (faible concurrence → pas de throttling) les
-// symboles courants et rafraîchit le cache Supabase partagé. Ainsi, quand un
-// utilisateur charge une page en rafale, l'app LIT le cache au lieu de marteler
-// le Cboe → plus d'estimation 128, quelle que soit la région de l'utilisateur.
+// Il rafraîchit en DOUCEUR le cache Supabase partagé pour les symboles courants :
+// quand un utilisateur charge une page en rafale, l'app LIT le cache au lieu
+// d'entamer le quota de la source. Marché fermé, il ne re-télécharge rien.
+// C'est aussi lui qui historise l'IV des INDICES (iv_history) : sans ce cron,
+// seuls les titres scorés par les visiteurs le sont.
 export const config = { runtime: 'edge' };
 
-import { cboeIvBundle } from './_lib/cboe.js';
+import { ivBundle } from './_lib/market-data.js';
 import { recordIv } from './_lib/iv-history.js';
 
 // Indices + composants courants des listes de démo. Ajuste au besoin.
@@ -31,11 +32,12 @@ export default async (req) => {
     return Response.json({ error: 'unauthorized' }, { status: 401 });
   }
   const t0 = Date.now();
-  // Concurrence 4 = assez doux pour ne pas déclencher le throttling Cboe.
   const res = await mapLimit(SYMBOLS, 4, async (s) => {
-    const b = await cboeIvBundle(s, 30, 12000, true).catch(() => null);   // force le rafraîchissement
-    if (b?.iv != null) recordIv(s, b.iv).catch(() => {});   // snapshot d'IV du jour → historique → vrai IV Rank
-    return b?.iv != null;
+    // 5 min < 15 min : on renouvelle AVANT que l'entrée n'expire pour les visiteurs.
+    const b = await ivBundle(s, 30, { ttlMs: 5 * 60000 }).catch(() => null);
+    if (!b || b.stale) return false;
+    recordIv(s, b.iv).catch(() => {});   // snapshot d'IV du jour → historique → vrai IV Rank
+    return true;
   });
   const warmed = res.filter(Boolean).length;
   return Response.json({ warmed, total: SYMBOLS.length, ms: Date.now() - t0 });

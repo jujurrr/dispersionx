@@ -25,12 +25,12 @@ function Docs({ mode }) {
   ];
 
   const sources = [
-    { status: 'Volatilité implicite & HV', desc: 'Cboe (cotations différées ~15 min) : IV ATM réelle par échéance, interpolée en variance au DTE choisi. Indices US en direct ; CAC 40 / DAX 40 via ETF proxy (EWQ, EWG) remis à l\'échelle. Les composants européens sans options US sont estimés (décroissance temporelle).' },
+    { status: 'Volatilité implicite & HV', desc: 'Alpaca (options US, flux indicatif différé ~15 min) : IV ATM réelle par échéance, interpolée en variance au DTE choisi. Chaque indice est lu sur son ETF coté : SPY, QQQ, DIA, et EWQ / EWG pour le CAC 40 / DAX 40. Les composants européens sans options US sont estimés (décroissance temporelle).' },
     { status: 'Grecs (Δ, Γ, vega, theta)', desc: 'Calculés en Black-Scholes sur straddle ATM (strike fixe), à partir du spot et de l\'IV réels. Le delta net part ~neutre et dérive avec le sous-jacent (gamma).' },
     { status: 'Prix', desc: 'Yahoo Finance (clôtures + variations jour / semaine) et Finnhub (quasi temps réel), agrégés. Données différées — usage pédagogique.' },
     { status: 'Corrélation', desc: 'ρ implicite (baromètre ~2 ans + rang percentile) vs ρ̂ réalisée multi-fenêtre (20 / 60 / 120 / 252 j) ; prime de corrélation et z-score.' },
     { status: 'Résultats (earnings)', desc: 'Calendrier des résultats à venir — avertissement quand une date tombe dans la fenêtre de la stratégie.' },
-    { status: 'Suivi mark-to-market', desc: 'Reprise des positions au marché réel (spot + IV Cboe) : P&L, grecs nets, snapshots quotidiens et courbe d\'évolution du P&L.' },
+    { status: 'Suivi mark-to-market', desc: 'Reprise des positions au marché réel (spot + IV) : P&L, grecs nets, snapshots quotidiens et courbe d\'évolution du P&L.' },
   ];
 
   // ── Brique 5 : la chaîne de valeur de la corrélation (qui vend quoi, à qui) ──

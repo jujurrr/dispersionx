@@ -152,7 +152,7 @@ function SingleTickerView({ ctx, onCtx, lists, mode }) {
   if (loading) return (
     window.DXLoader ? (
       <window.DXLoader title={'Chargement ' + ticker} steps={[
-        'Volatilité implicite (Cboe, différé)…',
+        'Volatilité implicite (différée 15 min)…',
         'Volatilité historique et structure par terme…',
         'Comparaison IV / HV et rang de volatilité…',
       ]} />
@@ -192,13 +192,13 @@ function SingleTickerView({ ctx, onCtx, lists, mode }) {
   const hvHist = D.hv_history || [];
   const term   = D.term || null;
   const isMock = D.source === 'reference';
-  const ivReal = D.source === 'cboe_delayed' || D.source === 'marketdata';
+  const ivReal = D.source === 'alpaca' || D.source === 'marketdata';
   const src    = isMock
     ? 'Données de référence (indices)'
-    : (D.source === 'cboe_delayed' ? 'IV réelle Cboe (différée 15 min)'
+    : (D.source === 'alpaca' ? 'IV réelle Alpaca (différée 15 min)'
        : D.source === 'marketdata' ? 'IV réelle MarketData'
        : 'IV estimée (HV×1.12)')
-      + ' · HV sur clôtures Cboe (repli Yahoo)';
+      + ' · HV sur clôtures Yahoo Finance';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -256,7 +256,7 @@ function SingleTickerView({ ctx, onCtx, lists, mode }) {
         <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: 'var(--radius-lg)', padding: 18 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
             <h3 style={{ font: 'var(--type-h3)', color: 'var(--text)', margin: 0 }}>Structure par terme</h3>
-            <Badge tone="neutral" size="sm">{term ? 'Cboe' : 'Estimé'}</Badge>
+            <Badge tone="neutral" size="sm">{term ? 'Réelle' : 'Estimée'}</Badge>
           </div>
           <p style={{ font: 'var(--type-caption)', color: 'var(--text-muted)', margin: '0 0 12px' }}>IV ATM selon l'échéance.</p>
           {term
@@ -398,7 +398,7 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
           <p style={{ font: 'var(--type-body)', color: 'var(--text-muted)', margin: 0 }}>
             {rows.some(r => r.source === 'reference')
               ? 'Certaines valeurs sont des données de référence · Cliquez sur un ticker pour l\'analyser en détail.'
-              : 'IV réelle du Cboe (cotations différées 15 min) · HV calculée sur les clôtures Cboe (repli Yahoo Finance) · Cliquez sur un ticker pour l\'analyser en détail.'}
+              : 'IV réelle des options cotées (différée 15 min) · HV calculée sur les clôtures Yahoo Finance · Cliquez sur un ticker pour l\'analyser en détail.'}
           </p>
         </div>
         {rows.some(r => r.source === 'reference') && (
@@ -413,7 +413,7 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 10 }}>
           <MetricCard label="Tickers analysés" value={rows.length} accent="var(--accent)" />
           <MetricCard label="HV 30j moy." value={avgHV?.toFixed(1) ?? '···'} unit="%" accent="var(--info)" hint="Volatilité réalisée" />
-          <MetricCard label="IV moy." value={avgIV?.toFixed(1) ?? '···'} unit="%" accent="var(--warn)" hint="Volatilité implicite moyenne du panier — IV réelle Cboe (estimée HV×1.12 si l'IV réelle est indisponible)." />
+          <MetricCard label="IV moy." value={avgIV?.toFixed(1) ?? '···'} unit="%" accent="var(--warn)" hint="Volatilité implicite moyenne du panier — IV réelle des options cotées (estimée HV×1.12 si elle est indisponible)." />
           <MetricCard label="Prime IV moy." value={avgSprd != null ? (avgSprd >= 0 ? '+' : '') + avgSprd.toFixed(1) : '···'} unit="pts" accent={avgSprd == null ? 'var(--text-muted)' : avgSprd <= 0 ? 'var(--pos)' : avgSprd <= 3 ? 'var(--warn)' : 'var(--neg)'} hint="IV − HV — bas = bon marché à acheter" />
           <MetricCard label="Ratio IV/HV moy." value={avgRatio?.toFixed(2) ?? '···'} accent={avgRatio == null ? 'var(--text-muted)' : avgRatio <= 1 ? 'var(--pos)' : avgRatio <= 1.2 ? 'var(--warn)' : 'var(--neg)'} hint="≤ 1 = vol bon marché à l'achat" />
           <MetricCard label="% vol bon marché" value={pctRich != null ? 100 - pctRich : '···'} unit="%" accent={pctRich == null ? 'var(--text-muted)' : (100 - pctRich) >= 50 ? 'var(--pos)' : 'var(--warn)'} hint="noms IV ≤ HV — favorables à l'achat" />
@@ -503,7 +503,7 @@ function ListVolView({ ctx, onCtx, lists, mode }) {
 
       {loading ? (
         window.DXLoader ? (
-          <window.DXLoader title="Calcul des volatilités" steps={['IV réelle du Cboe (différé)…', 'HV sur les clôtures récentes…', 'Classement IV / HV et rang de vol…']} />
+          <window.DXLoader title="Calcul des volatilités" steps={['IV réelle des options (différée 15 min)…', 'HV sur les clôtures récentes…', 'Classement IV / HV et rang de vol…']} />
         ) : <div style={{ padding: 60, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>Calcul des volatilités…</div>
       ) : rows.length === 0 ? (
         <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)', font: 'var(--type-body)' }}>Aucune donnée disponible pour cette liste.</div>

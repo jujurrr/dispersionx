@@ -31,8 +31,8 @@
     return r.json();
   }
   // POST avec réessais : abandonne (et déclenche le repli) seulement après
-  // plusieurs tentatives. Évite qu'une latence passagère (proxy dev, throttling
-  // Cboe) fasse afficher un score de secours à la place du vrai calcul.
+  // plusieurs tentatives. Évite qu'une latence passagère (proxy dev, quota
+  // de la source) fasse afficher un score de secours à la place du vrai calcul.
   // On ne réessaie PAS une erreur 4xx définitive (hors 429).
   async function _postRetry(path, body, { retries = 2, timeoutMs = 12000 } = {}) {
     for (let attempt = 0; ; attempt++) {
@@ -753,7 +753,7 @@
     ];
     // Dernier snapshot mark-to-market (rempli par le cron ou le bouton Snapshot).
     // S'il existe, le P&L et les grecs affichés reflètent le MARCHÉ RÉEL (spot +
-    // IV Cboe) plutôt que la seule projection √T.
+    // IV réels) plutôt que la seule projection √T.
     const snaps = p.snapshots || [];
     let mtm = null;
     for (let i = snaps.length - 1; i >= 0; i--) { if (snaps[i] && snaps[i].mtm) { mtm = snaps[i]; break; } }
@@ -861,7 +861,7 @@
     return null;
   }
   // Construit un snapshot pour une stratégie : tente une reprise RÉELLE au marché
-  // (spot + IV Cboe via /api/monitor/reprice) ; à défaut, repli THÉORIQUE (√T,
+  // (spot + IV réels via /api/monitor/reprice) ; à défaut, repli THÉORIQUE (√T,
   // sans P&L de marché) — jamais de P&L inventé.
   async function _buildSnapshot(strategy, prevSnaps) {
     try {

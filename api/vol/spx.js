@@ -1,12 +1,12 @@
 // GET /api/vol/spx
-// IV ATM réelle + HV30/HV252 + structure par terme du VRAI SPX
-// Sources : Cboe delayed quotes (IV/terme/grecs, différé 15 min, gratuit)
-//           + historique Cboe du _SPX pour la HV (repli Yahoo SPY).
+// IV ATM réelle + HV30/HV252 + structure par terme du S&P 500
+// Sources : options SPY (IV/terme, différées 15 min) ; clôtures de l'indice
+//           lui-même (^GSPC) pour la HV et le niveau `spot`.
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
 
-import { cboeIvBundle, fetchClosesSmart } from '../_lib/cboe.js';
+import { ivBundle, fetchClosesSmart } from '../_lib/market-data.js';
 
 function hvFromCloses(closes, window) {
   if (!closes || closes.length < window + 1) return null;
@@ -20,8 +20,8 @@ function hvFromCloses(closes, window) {
 export default async (req) => {
   if (!allow(req, { limit: 120, windowMs: 10000 })) return tooMany();
   const [bundle, closes] = await Promise.all([
-    cboeIvBundle('SPX', 30),
-    fetchClosesSmart('SPX', 300),   // _SPX chez le Cboe : vraies clôtures de l'indice
+    ivBundle('SPX', 30),
+    fetchClosesSmart('SPX', 300),
   ]);
 
   const hv30  = hvFromCloses(closes, 30);
@@ -37,9 +37,9 @@ export default async (req) => {
     hv252,
     iv_minus_hv: ivAtm != null && hv30 != null ? Number((ivAtm - hv30).toFixed(1)) : null,
     term:        bundle?.term ?? null,
-    spot:        bundle?.spot ?? null,
+    spot:        closes?.at(-1) ?? null,   // niveau de l'indice (le spot du bundle est celui de SPY)
     asof:        bundle?.asof ?? null,
-    source:      bundle ? 'cboe_delayed' : 'hv_estimate',
+    source:      bundle ? bundle.source : 'hv_estimate',
   }, {
     headers: {
       'Cache-Control': 'public, s-maxage=900, stale-while-revalidate=3600',

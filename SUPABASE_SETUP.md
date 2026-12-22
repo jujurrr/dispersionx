@@ -85,10 +85,10 @@ tu peux désactiver ça : **Authentication → Providers → Email → décoche 
 > tard — le bouton Google n'apparaît que si Supabase est configuré.
 
 ## 7. (Fiabilité IV) Cache partagé d'IV — recommandé pour la prod
-Sans ça, certaines régions Vercel (ex. Paris) peuvent ne pas joindre le Cboe de
-façon fiable → l'IV retombe parfois sur une estimation (ex. ZS affiché 128 au
-lieu de ~58). Un cache PARTAGÉ dans Supabase règle ça : dès qu'une région a
-récupéré un symbole, toutes les régions le lisent depuis Supabase.
+Sans ça, chaque visite re-télécharge les options de ~520 titres et épuise le quota
+de la source (200 requêtes/min pour tout le site) → l'IV retombe sur une estimation
+(ex. ZS affiché 128 au lieu de ~58). Un cache PARTAGÉ dans Supabase règle ça : dès
+qu'un titre a été récupéré une fois, tout le monde le lit depuis Supabase.
 
 **a) Créer la table** (SQL Editor → Run) :
 ```sql
@@ -228,7 +228,7 @@ local et n'interfèrent pas.
 
 ### 8b. Suivi quotidien automatique des positions (mark-to-market)
 Un **relevé quotidien** (snapshot) reprend chaque position **ouverte** au marché
-réel Cboe (spot + IV ATM par jambe, différé 15 min) et l'ajoute à l'historique
+réel (spot + IV ATM par jambe, différé 15 min) et l'ajoute à l'historique
 `snapshots` — d'où la **courbe P&L** et les Δ **vs entrée** / **vs veille** dans
 l'écran de suivi. Le P&L est théorique au mid (relation de Brenner–Subrahmanyam
 sur les straddles ATM), piloté par les vraies variations de spot et d'IV.
@@ -239,7 +239,7 @@ GET https://TON-DOMAINE/api/monitor/snapshot-run?key=LA_CLE
 ```
 - **Cadence au choix** : `1×/jour` après clôture US (historique quotidien propre)
   ou **toutes les 15 min pendant la séance** (suivi intraday). `15 min` est le
-  **plancher utile** (les données Cboe sont différées de 15 min ; plus fréquent =
+  **plancher utile** (les données sont différées de 15 min ; plus fréquent =
   mêmes données). L'historique est **compacté** automatiquement (tous les points
   du jour + 1 point de clôture par jour antérieur) → le stockage reste borné même
   à 15 min.

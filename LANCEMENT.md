@@ -44,7 +44,7 @@ Coche au fur et à mesure. `[x]` = fait · `[ ]` = à faire.
 
 ### Données de marché (le risque à ne pas sous-estimer)
 - [ ] **Décider la source des cotations brutes** : fournisseur licencié (Finnhub payant / Polygon / Databento) autorisant l'affichage aux abonnés, **ou** se limiter aux résultats calculés
-- [ ] **Ne pas redistribuer** de données d'échange non licenciées (Cboe/Yahoo brut) en commercial
+- [ ] **Ne pas redistribuer** de données d'échange non licenciées (Alpaca/Yahoo) en commercial — Alpaca, source des options depuis déc. 2026, l'interdit explicitement
 - [ ] Vérifier par écrit les droits d'affichage du/des fournisseur(s) retenu(s)
 
 ### Stripe (mode Live)

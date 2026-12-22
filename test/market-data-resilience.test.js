@@ -1,7 +1,7 @@
 // Résilience réseau : réessais/backoff, cache mémoire, déduplication en vol.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isRetryableStatus, backoffDelay, makeCache, fetchJson } from '../api/_lib/cboe.js';
+import { isRetryableStatus, backoffDelay, makeCache, fetchJson } from '../api/_lib/market-data.js';
 
 test('isRetryableStatus : transitoires oui, définitifs non', () => {
   for (const s of [408, 425, 429, 500, 502, 503, 504]) assert.equal(isRetryableStatus(s), true, `${s}`);
@@ -68,6 +68,15 @@ test('fetchJson : réussit après deux échecs réseau', async () => {
     const out = await fetchJson('http://x', 1000, { retries: 3, backoff: () => 0 });
     assert.deepEqual(out, { iv: 1 });
     assert.equal(n, 3);
+  });
+});
+
+test('fetchJson : budgetMs borne la durée totale des réessais', async () => {
+  let n = 0;
+  await withFakeFetch(async () => { n++; return { ok: false, status: 429, json: async () => ({}) }; }, async () => {
+    const out = await fetchJson('http://x', 1000, { retries: 50, backoff: () => 20, budgetMs: 50 });
+    assert.equal(out, null);
+    assert.ok(n >= 2 && n < 10, `${n} essais`);
   });
 });
 

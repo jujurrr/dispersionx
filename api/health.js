@@ -1,10 +1,11 @@
 export const config = { runtime: 'edge' };
 
-import { fetchCboeCloses } from './_lib/cboe.js';
+import { ivBundle } from './_lib/market-data.js';
 
 // GET /api/health            → statut de base
-// GET /api/health?probe=data → teste en plus la joignabilité de la source Cboe
-//                              (latence + ok/ko), pour le monitoring.
+// GET /api/health?probe=data → teste en plus la source d'options (ok/ko, date de la
+//                              dernière cotation, latence), pour le monitoring.
+//                              ok:false = IV absentes, ou resservies d'un jour antérieur.
 export default async (req) => {
   const day = new Date().getDay();
   const body = {
@@ -17,10 +18,11 @@ export default async (req) => {
   try { probe = new URL(req.url).searchParams.get('probe') === 'data'; } catch {}
   if (probe) {
     const t0 = Date.now();
-    const closes = await fetchCboeCloses('SPY', 5).catch(() => null);
+    const b = await ivBundle('SPY').catch(() => null);
     body.data_source = {
-      provider: 'cboe_delayed',
-      ok: Array.isArray(closes) && closes.length > 0,
+      provider: 'alpaca',
+      ok: !!b && !b.stale,
+      asof: b?.asof ?? null,
       latency_ms: Date.now() - t0,
     };
   }

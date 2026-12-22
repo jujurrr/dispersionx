@@ -1,14 +1,14 @@
 // POST /api/vol/ticker
 // Body: { ticker: string, index?: string }            — mode détail
 //    OR { tickers: string[], index?: string }          — mode batch (liste)
-// HV30/60/90 depuis les clôtures Cboe (repli Yahoo), IV RÉELLE depuis les
-// chaînes d'options différées du Cboe (repli MarketData si token, sinon
-// estimation HV×1.12 marquée comme telle), beta, ρ vs indice.
+// HV30/60/90 depuis les clôtures, IV RÉELLE depuis les options cotées
+// (différées 15 min ; repli MarketData si token, sinon estimation HV×1.12
+// marquée comme telle), beta, ρ vs indice.
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
 
-import { cboeIvBundle, fetchClosesSmart, ivViaApi } from '../_lib/cboe.js';
+import { ivBundle, fetchClosesSmart } from '../_lib/market-data.js';
 import { proxyEtf } from '../_lib/proxy-scale.js';
 
 function logReturns(closes) {
@@ -76,7 +76,6 @@ export default async (req) => {
   let body = {};
   try { body = await req.json(); } catch {}
 
-  const origin   = new URL(req.url).origin;
   const mdTok    = process.env.MARKETDATA_API_TOKEN;
   const indexKey = (body.index || 'SPX').toUpperCase();
   const idxEtf   = proxyEtf(indexKey);
@@ -86,11 +85,11 @@ export default async (req) => {
     const tickers = body.tickers.slice(0, 20).map(t => String(t).toUpperCase());
     if (!tickers.length) return Response.json({ error: 'empty_tickers' }, { status: 400 });
 
-    // Clôtures (HV/beta) + IV réelles via /api/iv/{t} (cache CDN 15 min)
+    // Clôtures (HV/beta) + IV réelles (cache partagé 15 min)
     const [idxFetch, ...rest] = await Promise.allSettled([
       fetchClosesSmart(idxEtf),
       ...tickers.map(t => fetchClosesSmart(t)),
-      ...tickers.map(t => ivViaApi(origin, t, 30)),
+      ...tickers.map(t => ivBundle(t, 30)),
     ]);
     const idxCloses = idxFetch.status === 'fulfilled' ? idxFetch.value : null;
     const idxRets   = idxCloses ? logReturns(idxCloses) : null;
@@ -109,10 +108,10 @@ export default async (req) => {
       const { beta, corr } = idxRets ? betaCorr(rets, idxRets) : { beta: null, corr: null };
       return {
         ticker, hv30, hv60,
-        iv_est: iv, iv_src: ivReal ? 'cboe_delayed' : 'hv_estimate',
+        iv_est: iv, iv_src: ivReal ? ivReal.source : 'hv_estimate',
         spread, beta, correlation: corr,
-        // Spread bid/ask RÉEL du straddle ATM (% du mid), déjà calculé par atmGreeks sur la
-        // chaîne Cboe. C'est le coût d'exécution du trade — le facteur que toute la recherche
+        // Spread bid/ask RÉEL du straddle ATM (% du mid), déjà calculé sur les options
+        // cotées. C'est le coût d'exécution du trade — le facteur que toute la recherche
         // désigne comme décisif (backtest/NETCOST_REPORT.md) — donc Construction en a besoin
         // par jambe. `spread` juste au-dessus est IV−HV : un autre concept, ne pas confondre.
         // null si le nom n'est pas coté → l'appelant se replie sur la table historique.
@@ -122,7 +121,7 @@ export default async (req) => {
 
     return Response.json({
       results, index: indexKey,
-      source: nReal > 0 ? 'cboe_delayed+hv' : 'yahoo_hv',
+      source: nReal > 0 ? 'alpaca+hv' : 'yahoo_hv',
     });
   }
 
@@ -133,7 +132,7 @@ export default async (req) => {
   const [closes, idxCloses, bundle] = await Promise.all([
     fetchClosesSmart(ticker),
     fetchClosesSmart(idxEtf),
-    cboeIvBundle(ticker, 30),
+    ivBundle(ticker, 30),
   ]);
 
   if (!closes || closes.length < 32)
@@ -148,7 +147,7 @@ export default async (req) => {
   const hv252 = hvFromRets(rets, Math.min(252, rets.length));
   const hv_history = rollingHV(rets, 30, 90);
 
-  // IV : Cboe (réelle) → MarketData (réelle, si token) → HV×1.12 (estimée)
+  // IV : options cotées (réelle) → MarketData (réelle, si token) → HV×1.12 (estimée)
   const ivAtm = bundle?.iv ?? await fetchIVMarketData(ticker, mdTok);
   const iv_final    = ivAtm ?? (hv30 ? Number((hv30 * 1.12).toFixed(1)) : null);
   const iv_minus_hv = iv_final != null && hv30 != null ? Number((iv_final - hv30).toFixed(1)) : null;
@@ -169,6 +168,6 @@ export default async (req) => {
     correlation:  corr,
     spot:         bundle?.spot ?? null,
     asof:         bundle?.asof ?? null,
-    source:       bundle ? 'cboe_delayed' : (ivAtm ? 'marketdata' : 'hv_estimate'),
+    source:       bundle ? bundle.source : (ivAtm ? 'marketdata' : 'hv_estimate'),
   });
 };

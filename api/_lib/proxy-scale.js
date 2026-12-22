@@ -3,7 +3,7 @@
 // et un sizing vega-neutre réalistes :
 //   SPY×10 ≈ SPX · QQQ×41 ≈ NDX · DIA×100 ≈ DJI · EWQ×196 ≈ CAC 40 · EWG×565 ≈ DAX 40.
 // Les ETF (EWQ/EWG) sont ceux effectivement cotés/tradés ; CAC/DAX n'ont pas
-// d'options US, on passe par leur proxy (cf. api/_lib/cboe.js CBOE_INDEX).
+// d'options US, on passe par leur proxy (cf. api/_lib/market-data.js).
 //
 // Miroir navigateur : js/data.js → window.DXProxy.PROXY_SCALE (même table).
 // Garder les DEUX synchronisés (pas de build partagé entre edge et browser).

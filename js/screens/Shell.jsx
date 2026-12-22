@@ -437,7 +437,7 @@ function Sidebar({ active, onNav, lists, user, pro, isMobile }) {
           {/* Sources de données réelles — liens à jour */}
           <div style={{ font: '10px/1.5 var(--font-sans)', color: 'var(--text-dim)' }}>
             {window.t ? window.t('Sources :') : 'Sources :'}{' '}
-            <a href="https://www.cboe.com/delayed_quotes/" target="_blank" rel="noreferrer" style={srcLink}>Cboe</a>{' · '}
+            <a href="https://alpaca.markets/data" target="_blank" rel="noreferrer" style={srcLink}>Alpaca</a>{' · '}
             <a href="https://finance.yahoo.com" target="_blank" rel="noreferrer" style={srcLink}>Yahoo Finance</a>{' · '}
             <a href="https://finnhub.io" target="_blank" rel="noreferrer" style={srcLink}>Finnhub</a>
           </div>
@@ -579,7 +579,7 @@ function DataProgress({ dataProgress }) {
           <div style={{ padding: '0 14px 11px', font: '11px/1.5 var(--font-sans)', color: 'var(--text-soft)' }}>
             {done
               ? 'Toutes les cotations et volatilités réelles sont disponibles : les analyses reflètent les données du marché.'
-              : 'Le site récupère encore les cotations et volatilités réelles (Cboe différé). Tant que le chargement n’est pas terminé, certaines valeurs restent des estimations — mieux vaut patienter pour des analyses fiables.'}
+              : 'Le site récupère encore les cotations et volatilités réelles (différées 15 min). Tant que le chargement n’est pas terminé, certaines valeurs restent des estimations — mieux vaut patienter pour des analyses fiables.'}
           </div>
         </div>
       )}

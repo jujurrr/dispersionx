@@ -1,10 +1,10 @@
 // POST /api/risk/portfolio
 // Body: { tickers: string[], index: string, duration?: number }
-// Greeks ATM straddle (IV réelles Cboe via /api/iv, cache CDN 15 min)
-// + scénarios + beta depuis les clôtures Cboe (repli Yahoo)
+// Greeks ATM straddle (IV réelles des options cotées, cache partagé 15 min)
+// + scénarios + beta depuis les clôtures
 export const config = { runtime: 'edge' };
 
-import { fetchClosesSmart, cboeIvBundle } from '../_lib/cboe.js';
+import { fetchClosesSmart, ivBundle } from '../_lib/market-data.js';
 import { proxyEtf, proxyScale } from '../_lib/proxy-scale.js';
 
 const R = 0.043;
@@ -14,8 +14,8 @@ const R = 0.043;
 const HV_WINDOW = 45;
 
 // Exécute des tâches asynchrones avec un plafond de concurrence, en préservant
-// l'ordre des résultats. Sert à ne pas marteler le CDN Cboe (barres + IV) avec
-// 30+ requêtes simultanées, ce qui déclenche son throttling (l'IV retombe alors
+// l'ordre des résultats. Sert à ne pas marteler les sources (barres + IV) avec
+// 30+ requêtes simultanées, ce qui épuise leur quota (l'IV retombe alors
 // silencieusement sur l'estimation HV).
 export async function mapLimit(items, limit, fn) {
   const out = new Array(items.length);
@@ -106,7 +106,7 @@ export default async (req) => {
   let body = {};
   try { body = await req.json(); } catch {}
 
-  // Déduplication : un même ticker deux fois ne doit pas doubler les fetches Cboe.
+  // Déduplication : un même ticker deux fois ne doit pas doubler les requêtes.
   const tickers  = [...new Set((body.tickers || []).map(s => String(s).toUpperCase().trim()).filter(Boolean))].slice(0, 15);
   const indexSym = (body.index || 'SPX').toUpperCase();
   const duration = Math.max(7, Math.min(Number(body.duration) || 30, 120));
@@ -119,13 +119,13 @@ export default async (req) => {
   const mdTok  = process.env.MARKETDATA_API_TOKEN;
   const T = duration / 365;
 
-  // IV via cboeIvBundle EN MÉMOIRE (cache Supabase partagé d'abord) : plus de
-  // saut HTTP interne vers /api/iv (fragile selon la région). Barres + IV en un
-  // lot, concurrence plafonnée pour ne pas marteler le Cboe. Ordre préservé.
+  // IV via ivBundle EN MÉMOIRE (cache Supabase partagé d'abord) : pas de saut
+  // HTTP interne vers /api/iv (fragile selon la région). Barres + IV en un lot,
+  // concurrence plafonnée pour ménager les sources. Ordre préservé.
   const tasks = [
     () => fetchBarsData(idxEtf),
-    () => cboeIvBundle(indexSym, duration).catch(() => null),
-    ...tickers.flatMap(t => [() => fetchBarsData(t), () => cboeIvBundle(t, duration).catch(() => null)]),
+    () => ivBundle(indexSym, duration).catch(() => null),
+    ...tickers.flatMap(t => [() => fetchBarsData(t), () => ivBundle(t, duration).catch(() => null)]),
   ];
   const [idxData, idxIVr, ...tickerResults] = await mapLimit(tasks, 6, fn => fn());
 
@@ -134,17 +134,17 @@ export default async (req) => {
   const idxHV    = idxData?.hv || null;
 
   const perTicker = tickers.map((t, i) => {
-    const bars   = tickerResults[i * 2];
-    const ivCboe = tickerResults[i * 2 + 1];
+    const bars  = tickerResults[i * 2];
+    const ivOpt = tickerResults[i * 2 + 1];
     if (!bars) return { ticker: t, price: null, hv: null, iv: null, beta: null, ivSrc: null };
-    const price = ivCboe?.spot ?? bars.lastClose;
+    const price = ivOpt?.spot ?? bars.lastClose;
     const hv    = bars.hv;
-    const iv    = ivCboe?.iv ?? (hv ? Number((hv * 1.15).toFixed(1)) : null);
+    const iv    = ivOpt?.iv ?? (hv ? Number((hv * 1.15).toFixed(1)) : null);
     const beta  = bars.rets && idxRets ? computeBeta(bars.rets, idxRets) : null;
-    return { ticker: t, price, hv, iv, beta, ivSrc: ivCboe?.iv != null ? 'cboe_delayed' : (hv ? 'hv_estimate' : null) };
+    return { ticker: t, price, hv, iv, beta, ivSrc: ivOpt?.iv != null ? ivOpt.source : (hv ? 'hv_estimate' : null) };
   }).filter(r => r.price && r.iv);
 
-  // Repli MarketData pour les tickers sans IV Cboe (si token configuré)
+  // Repli MarketData pour les tickers sans IV d'options (si token configuré)
   if (mdTok) {
     const missing = perTicker.filter(r => r.ivSrc === 'hv_estimate');
     const mdIVs = await Promise.all(missing.map(r => fetchIVFromMD(r.ticker, duration, mdTok)));
@@ -231,8 +231,6 @@ export default async (req) => {
       iv:              idxIVfn,
       scale:           idxScale,
     } : null,
-    source: perTicker.some(r => r.ivSrc === 'cboe_delayed') ? 'cboe_delayed'
-          : perTicker.some(r => r.ivSrc === 'marketdata') ? 'marketdata'
-          : 'hv_estimate',
+    source: perTicker.find(r => r.ivSrc !== 'hv_estimate')?.ivSrc ?? 'hv_estimate',
   });
 };

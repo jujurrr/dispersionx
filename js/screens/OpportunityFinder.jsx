@@ -309,7 +309,7 @@ async function oppGather(index, dur) {
   mt.forEach((ta, i) => { corr[ta] = {}; mt.forEach((tb, j) => { corr[ta][tb] = i === j ? 1 : (M[i] && M[i][j] != null ? M[i][j] : 0.5); }); });
   const hv = {}, iv = {}, beta = {};
   (volData?.results || []).forEach(r => { if (r && r.ticker && !r.error) { hv[r.ticker] = r.hv30 != null ? r.hv30 : 25; iv[r.ticker] = r.iv_est != null ? r.iv_est : 30; beta[r.ticker] = r.beta != null ? r.beta : 1.0; } });
-  // Vega réel par nom (Cboe, via /api/correlation/implied) — pondération vega du panier.
+  // Vega réel par nom (via /api/correlation/implied) — pondération vega du panier.
   const vega = {};
   (implData?.per_name || []).forEach(p => { if (p && p.ticker && p.vega > 0) vega[p.ticker] = p.vega; });
   const quotes = d.quotes || {};
@@ -333,7 +333,7 @@ async function oppGather(index, dur) {
   let rhoImplIndex = (window.DXStore && window.DXStore.resolveRhoImpl)
     ? await window.DXStore.resolveRhoImpl(index, dur).catch(() => null)
     : null;
-  /* Repli d'ANCRE par HORIZON. L'IV Cboe est ~mono-échéance (30 j) : à 60/90 j l'ancre d'indice peut
+  /* Repli d'ANCRE par HORIZON. À 60/90 j l'ancre d'indice peut
      ne pas se calculer (coverage insuffisante) → sans elle, oppEval retombe sur le sous-panier qui
      S'EFFONDRE (clamp) → prime « n.d. » ET, l'objectif perdant son terme de prime, des paniers
      dégénérés (petits, 5-7 noms). Constaté sur NDX à 60 j. La corrélation d'INDICE varie peu selon

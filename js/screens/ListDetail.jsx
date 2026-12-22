@@ -69,7 +69,7 @@ function ListDetail({ listId, onNav, onScore, addToast, mode, scoreCache, durati
           setQuotes(m);
         }));
 
-        // IV/HV réelles depuis le risk endpoint (Yahoo Finance + MarketData)
+        // IV/HV réelles depuis le risk endpoint
         safe(() => fetch('/api/risk/portfolio', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -587,7 +587,7 @@ function ListDetail({ listId, onNav, onScore, addToast, mode, scoreCache, durati
           {/* Source indicator */}
           <div style={{ padding: '8px 14px', borderTop: '1px solid var(--border-subtle)', font: 'var(--type-caption)', color: 'var(--text-dim)', display: 'flex', gap: 16 }}>
             <span>Prix : {Object.keys(quotes).length > 0 ? '● live · Finnhub/Alpaca' : '○ chargement…'}</span>
-            <span>IV/HV : {Object.keys(volData).length > 0 ? '● MarketData/Yahoo Finance' : '○ chargement…'}</span>
+            <span>IV/HV : {Object.keys(volData).length > 0 ? '● Alpaca/Yahoo Finance' : '○ chargement…'}</span>
           </div>
         </div>
       )}

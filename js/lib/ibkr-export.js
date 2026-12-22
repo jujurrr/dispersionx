@@ -20,8 +20,8 @@
      2) Strike sur la grille STANDARD OCC (2,5 $ / 5 $ / 10 $ selon le prix) :
         garantie d'exister, contrairement aux pas fins (1 $) absents de nombreuses
         chaînes → évite les rejets « strike inconnu ».
-   Quand c'est possible on VALIDE en plus contre la vraie chaîne d'options (Cboe,
-   via /api/options/contracts) : strike ATM et échéance réellement listés. Le
+   Quand c'est possible on VALIDE en plus contre la vraie chaîne d'options
+   (via /api/options/contracts) : strike ATM et échéance réellement listés. Le
    résultat de cette validation est passé en 2ᵉ argument (`resolved`) ; en son
    absence (repli réseau / composants non-US) l'heuristique ci-dessus prend le
    relais. Logique pure (aucun DOM sauf download/resolve) → window.DXIbkr. */
@@ -172,7 +172,7 @@
     };
   }
 
-  // Valide strikes + échéance contre la vraie chaîne d'options (Cboe) via
+  // Valide strikes + échéance contre la vraie chaîne d'options via
   // /api/options/contracts. Best-effort : toute erreur → repli heuristique.
   // Renvoie { targetExp8 (= échéance COMMUNE écrite pour toutes les jambes),
   // selectedExp8 (échéance de la stratégie), commonExpiry, bySymbol:{ SYM:{expiry,strike,spot} } }.

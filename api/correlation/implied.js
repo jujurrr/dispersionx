@@ -1,7 +1,7 @@
 // POST /api/correlation/implied
 // Body: { index, tickers[], weights?[], duration? }
 // Corrélation implicite RÉELLE d'un panier (formule CBOE) à partir des IV ATM
-// Cboe de l'indice et des composants au ténor demandé, + variante VEGA-pondérée
+// réelles de l'indice et des composants au ténor demandé, + variante VEGA-pondérée
 // (le P&L d'une dispersion est piloté par le vega, pas par la capitalisation).
 // C'est l'ancre de la prime de dispersion ρ_impl − ρ_réalisée — elle remplace la
 // constante 0.65 dans le scoring. Fail-safe : indice indisponible ou coverage
@@ -9,16 +9,16 @@
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
-import { cboeIvBundle } from '../_lib/cboe.js';
+import { ivBundle } from '../_lib/market-data.js';
 import { kvCacheGet, kvCacheSet } from '../_lib/iv-cache.js';
 import { impliedCorrelation, vegaWeights, vegaShares } from '../_lib/dispersion-math.js';
 
-const MAX_NAMES = 50;               // borne les appels Cboe (les gros poids dominent ρ_impl)
+const MAX_NAMES = 50;               // borne les appels à la source (les gros poids dominent ρ_impl)
 const TTL_MS = 15 * 60 * 1000;      // cache résultat 15 min (aligné sur le cache IV)
 const MIN_COVERAGE = 0.4;           // en-dessous, l'estimation est trop biaisée → fail-safe
 
 // Concurrence bornée (motif maison, cf. api/earnings/calendar.js) : ne dépasse
-// jamais `limit` requêtes Cboe simultanées.
+// jamais `limit` requêtes simultanées à la source d'options.
 async function mapLimit(items, limit, fn) {
   const out = new Array(items.length);
   let next = 0;
@@ -61,13 +61,13 @@ export default async (req) => {
   const cached = await kvCacheGet(cacheKey, TTL_MS);
   if (cached && cached.rho_impl !== undefined) return Response.json({ ...cached, cached: true });
 
-  // IV de l'indice + IV/vega des composants (Cboe, cache partagé Supabase),
+  // IV de l'indice + IV/vega des composants (cache partagé Supabase),
   // concurrence bornée. Ce passage RÉCHAUFFE aussi le cache IV du panier pour le
   // scoring par nom qui suit.
   const [idxBundle, perRaw] = await Promise.all([
-    cboeIvBundle(index, duration).catch(() => null),
+    ivBundle(index, duration).catch(() => null),
     mapLimit(used, 8, async (p) => {
-      const b = await cboeIvBundle(p.ticker, duration).catch(() => null);
+      const b = await ivBundle(p.ticker, duration).catch(() => null);
       return { ticker: p.ticker, w: p.w, iv: b?.iv ?? null, vega: b?.greeks?.vega ?? null };
     }),
   ]);

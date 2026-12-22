@@ -337,7 +337,7 @@
       'Suivez vos stratégies au marché réel, jour après jour': 'Track your strategies at the real market, day after day',
       'Chaque position est valorisée en direct : P&L, grecs, évolution. Vous savez toujours où vous en êtes — et quand sortir.':
         'Every position is valued live: P&L, greeks, evolution. You always know where you stand — and when to exit.',
-      'P&L mark-to-market (spot + IV réels Cboe)': 'Mark-to-market P&L (real Cboe spot + IV)',
+      'P&L mark-to-market (spot + IV réels)': 'Mark-to-market P&L (real spot + IV)',
       "Courbe d'évolution + Δ vs entrée / vs veille": 'Evolution curve + Δ vs entry / vs previous day',
       'Relevé automatique quotidien': 'Automatic daily snapshot',
       'Se connecter pour passer Pro': 'Sign in to go Pro',
@@ -478,8 +478,8 @@
         'DispersionX is an **analysis and simulation tool for educational purposes**. It places no stock-market orders, manages no portfolio, holds no funds and provides **no personalized investment advice**. The data shown is **delayed (15 min)** and sometimes estimated. The publisher cannot be held liable for decisions made on the basis of the information provided (see the Terms of Use).',
       "**Statut réglementaire :** l'éditeur n'est pas un prestataire de services d'investissement (PSI) ni un conseiller en investissements financiers (CIF), n'est pas enregistré à l'ORIAS ni agréé par l'AMF ou l'ACPR, et ne fournit aucun service d'investissement au sens de l'article L321-1 du Code monétaire et financier ni de la directive MiFID II. Le Service ne relève pas de ces réglementations.":
         '**Regulatory status:** the publisher is not an investment services provider (PSI) or a financial investment advisor (CIF), is not registered with ORIAS or authorized by the AMF or the ACPR, and provides no investment service within the meaning of Article L321-1 of the French Monetary and Financial Code or of the MiFID II directive. The Service does not fall under these regulations.',
-      "**Sources de données :** les cotations et volatilités affichées proviennent de fournisseurs tiers (notamment Cboe, Yahoo Finance, Finnhub), sont **différées** et fournies à titre informatif. Elles restent la propriété de leurs fournisseurs respectifs ; leur réutilisation ou redistribution en dehors d'un usage personnel est interdite.":
-        '**Data sources:** the quotes and volatilities displayed come from third-party providers (notably Cboe, Yahoo Finance, Finnhub), are **delayed** and provided for informational purposes. They remain the property of their respective providers; their reuse or redistribution beyond personal use is prohibited.',
+      "**Sources de données :** les cotations et volatilités affichées proviennent de fournisseurs tiers (notamment Alpaca, Yahoo Finance, Finnhub), sont **différées** et fournies à titre informatif. Elles restent la propriété de leurs fournisseurs respectifs ; leur réutilisation ou redistribution en dehors d'un usage personnel est interdite.":
+        '**Data sources:** the quotes and volatilities displayed come from third-party providers (notably Alpaca, Yahoo Finance, Finnhub), are **delayed** and provided for informational purposes. They remain the property of their respective providers; their reuse or redistribution beyond personal use is prohibited.',
       '7. Données personnelles': '7. Personal data',
       "Le traitement des données personnelles est décrit dans la [Politique de confidentialité](nav:privacy). Conformément au RGPD, vous disposez de droits d'accès, de rectification et d'effacement, exerçables à l'adresse ci-dessus.":
         'The processing of personal data is described in the [Privacy Policy](nav:privacy). In accordance with the GDPR, you have rights of access, rectification and erasure, which can be exercised at the address above.',
@@ -522,8 +522,8 @@
       "**Vercel** — hébergement du site et des fonctions serveur.": '**Vercel** — hosting of the site and server functions.',
       "**Stripe** — traitement des paiements de l'abonnement Pro (nous ne voyons ni ne stockons vos données bancaires).":
         '**Stripe** — processing of Pro subscription payments (we neither see nor store your banking data).',
-      "**Sources de données de marché** — Cboe (cotations différées 15 min), Yahoo Finance, Finnhub. Les requêtes partent de nos serveurs, pas de votre navigateur ; nous ne leur transmettons aucune donnée personnelle.":
-        '**Market data sources** — Cboe (15-min delayed quotes), Yahoo Finance, Finnhub. Requests come from our servers, not your browser; we transmit no personal data to them.',
+      "**Sources de données de marché** — Alpaca (cotations différées 15 min), Yahoo Finance, Finnhub. Les requêtes partent de nos serveurs, pas de votre navigateur ; nous ne leur transmettons aucune donnée personnelle.":
+        '**Market data sources** — Alpaca (15-min delayed quotes), Yahoo Finance, Finnhub. Requests come from our servers, not your browser; we transmit no personal data to them.',
       "**Resend** — envoi d'e-mails d'alerte, uniquement si vous activez une alerte.": '**Resend** — sending alert emails, only if you enable an alert.',
       "**Vercel Web Analytics** — mesure d'audience sans cookie et sans identifiant personnel (pages vues, événements agrégés), servie depuis notre propre domaine. Aucune donnée n'est revendue ni recoupée entre sites.":
         '**Vercel Web Analytics** — audience measurement without cookies and without personal identifiers (page views, aggregated events), served from our own domain. No data is resold or cross-referenced between sites.',
@@ -648,10 +648,10 @@
       'Vérification des échéances…': 'Checking expiries…',
       '↓ Télécharger le CSV (What-If)': '↓ Download the CSV (What-If)',
       'Fichier téléchargé — suis les étapes ci-dessous.': 'File downloaded — follow the steps below.',
-      "Validation des strikes sur la chaîne d'options réelle (Cboe)…": 'Validating strikes on the real option chain (Cboe)…',
+      "Validation des strikes sur la chaîne d'options réelle…": 'Validating strikes on the real option chain…',
       "(l'échéance est déjà cotée par tous les sous-jacents, fixée à la construction)": '(the expiry is already listed by all underlyings, fixed at construction)',
       '✓ {v}/{o} sous-jacents validés': '✓ {v}/{o} underlyings validated',
-      "sur la chaîne d'options réelle (Cboe) — strikes et échéance réellement listés.": 'on the real option chain (Cboe) — strikes and expiry actually listed.',
+      "sur la chaîne d'options réelle — strikes et échéance réellement listés.": 'on the real option chain — strikes and expiry actually listed.',
       '{v}/{o} sous-jacents validés': '{v}/{o} underlyings validated',
       "sur la chaîne d'options réelle. Les {n} {restants} (composants sans options US ou chaîne indisponible) utilisent le strike standard le plus proche — si TWS en rejette un, choisis le strike listé voisin.":
         'on the real option chain. The remaining {n} {restants} (components without US options or with an unavailable chain) use the nearest standard strike — if TWS rejects one, pick the neighboring listed strike.',
@@ -1090,7 +1090,7 @@
       'Suivez vos stratégies au marché réel, jour après jour': '按真实市场逐日跟踪您的策略',
       'Chaque position est valorisée en direct : P&L, grecs, évolution. Vous savez toujours où vous en êtes — et quand sortir.':
         '每个持仓都实时估值：盈亏、希腊值、走势。您始终清楚自己的处境 — 以及何时退出。',
-      'P&L mark-to-market (spot + IV réels Cboe)': '按市值计价的盈亏（真实的 Cboe 现价 + IV）',
+      'P&L mark-to-market (spot + IV réels)': '按市值计价的盈亏（真实现价 + IV）',
       "Courbe d'évolution + Δ vs entrée / vs veille": '走势曲线 + Δ 对比入场 / 对比前一日',
       'Relevé automatique quotidien': '每日自动快照',
       'Se connecter pour passer Pro': '登录以升级 Pro',
@@ -1231,8 +1231,8 @@
         'DispersionX 是一款**以教育为目的的分析与模拟工具**。它不下达任何证券订单、不管理任何投资组合、不持有任何资金，也**不提供任何个性化投资建议**。所显示的数据为**延迟（15 分钟）**，有时为估算值。发布者不对基于所提供信息作出的决定承担责任（见使用条款）。',
       "**Statut réglementaire :** l'éditeur n'est pas un prestataire de services d'investissement (PSI) ni un conseiller en investissements financiers (CIF), n'est pas enregistré à l'ORIAS ni agréé par l'AMF ou l'ACPR, et ne fournit aucun service d'investissement au sens de l'article L321-1 du Code monétaire et financier ni de la directive MiFID II. Le Service ne relève pas de ces réglementations.":
         '**监管状态：**发布者既非投资服务提供商（PSI），也非金融投资顾问（CIF），未在 ORIAS 注册，也未获 AMF 或 ACPR 批准，且不提供法国《货币与金融法典》第 L321-1 条或 MiFID II 指令意义上的任何投资服务。本服务不受这些法规约束。',
-      "**Sources de données :** les cotations et volatilités affichées proviennent de fournisseurs tiers (notamment Cboe, Yahoo Finance, Finnhub), sont **différées** et fournies à titre informatif. Elles restent la propriété de leurs fournisseurs respectifs ; leur réutilisation ou redistribution en dehors d'un usage personnel est interdite.":
-        '**数据来源：**所显示的报价和波动率来自第三方提供商（尤其是 Cboe、Yahoo Finance、Finnhub），为**延迟**数据，仅供参考。它们仍归各自提供商所有；禁止在个人使用之外对其再利用或再分发。',
+      "**Sources de données :** les cotations et volatilités affichées proviennent de fournisseurs tiers (notamment Alpaca, Yahoo Finance, Finnhub), sont **différées** et fournies à titre informatif. Elles restent la propriété de leurs fournisseurs respectifs ; leur réutilisation ou redistribution en dehors d'un usage personnel est interdite.":
+        '**数据来源：**所显示的报价和波动率来自第三方提供商（尤其是 Alpaca、Yahoo Finance、Finnhub），为**延迟**数据，仅供参考。它们仍归各自提供商所有；禁止在个人使用之外对其再利用或再分发。',
       '7. Données personnelles': '7. 个人数据',
       "Le traitement des données personnelles est décrit dans la [Politique de confidentialité](nav:privacy). Conformément au RGPD, vous disposez de droits d'accès, de rectification et d'effacement, exerçables à l'adresse ci-dessus.":
         '个人数据的处理在[隐私政策](nav:privacy)中说明。根据 GDPR，您享有访问、更正和删除的权利，可通过上述地址行使。',
@@ -1275,8 +1275,8 @@
       "**Vercel** — hébergement du site et des fonctions serveur.": '**Vercel** — 网站与服务器函数的托管。',
       "**Stripe** — traitement des paiements de l'abonnement Pro (nous ne voyons ni ne stockons vos données bancaires).":
         '**Stripe** — 处理 Pro 订阅付款（我们既不查看也不存储您的银行数据）。',
-      "**Sources de données de marché** — Cboe (cotations différées 15 min), Yahoo Finance, Finnhub. Les requêtes partent de nos serveurs, pas de votre navigateur ; nous ne leur transmettons aucune donnée personnelle.":
-        '**市场数据来源** — Cboe（延迟 15 分钟的报价）、Yahoo Finance、Finnhub。请求来自我们的服务器，而非您的浏览器；我们不向它们传输任何个人数据。',
+      "**Sources de données de marché** — Alpaca (cotations différées 15 min), Yahoo Finance, Finnhub. Les requêtes partent de nos serveurs, pas de votre navigateur ; nous ne leur transmettons aucune donnée personnelle.":
+        '**市场数据来源** — Alpaca（延迟 15 分钟的报价）、Yahoo Finance、Finnhub。请求来自我们的服务器，而非您的浏览器；我们不向它们传输任何个人数据。',
       "**Resend** — envoi d'e-mails d'alerte, uniquement si vous activez une alerte.": '**Resend** — 发送提醒邮件，仅在您启用提醒时。',
       "**Vercel Web Analytics** — mesure d'audience sans cookie et sans identifiant personnel (pages vues, événements agrégés), servie depuis notre propre domaine. Aucune donnée n'est revendue ni recoupée entre sites.":
         '**Vercel Web Analytics** — 无 Cookie、无个人标识的访问量统计（页面浏览、聚合事件），由我们自有域名提供。不出售任何数据，也不在网站之间进行交叉比对。',
@@ -1401,10 +1401,10 @@
       'Vérification des échéances…': '正在核对到期日…',
       '↓ Télécharger le CSV (What-If)': '↓ 下载 CSV（What-If）',
       'Fichier téléchargé — suis les étapes ci-dessous.': '文件已下载 — 请按以下步骤操作。',
-      "Validation des strikes sur la chaîne d'options réelle (Cboe)…": '正在真实期权链（Cboe）上验证行权价…',
+      "Validation des strikes sur la chaîne d'options réelle…": '正在真实期权链上验证行权价…',
       "(l'échéance est déjà cotée par tous les sous-jacents, fixée à la construction)": '（到期日已由所有标的挂牌，在构建时确定）',
       '✓ {v}/{o} sous-jacents validés': '✓ 已验证 {v}/{o} 个标的',
-      "sur la chaîne d'options réelle (Cboe) — strikes et échéance réellement listés.": '在真实期权链（Cboe）上 — 行权价与到期日均真实挂牌。',
+      "sur la chaîne d'options réelle — strikes et échéance réellement listés.": '在真实期权链上 — 行权价与到期日均真实挂牌。',
       '{v}/{o} sous-jacents validés': '已验证 {v}/{o} 个标的',
       "sur la chaîne d'options réelle. Les {n} {restants} (composants sans options US ou chaîne indisponible) utilisent le strike standard le plus proche — si TWS en rejette un, choisis le strike listé voisin.":
         '在真实期权链上。其余 {n} {restants}（无美股期权或期权链不可用的成分股）使用最接近的标准行权价 — 如果 TWS 拒绝其中某个，请选择相邻的已挂牌行权价。',

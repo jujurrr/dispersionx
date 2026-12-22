@@ -80,16 +80,16 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
   const _fx = window.useCurrency ? window.useCurrency() : null;   // re-render au changement de devise
   const { MetricCard, ScoreBadge, RiskBadge, Badge, BeginnerExplanationBox } = window.DispersionXDesignSystem_cb86be;
   const [mktData, setMktData] = React.useState(null);
-  const [oppRho, setOppRho] = React.useState({});      // sym -> { impl, real, prime } (ancre Cboe du site)
+  const [oppRho, setOppRho] = React.useState({});      // sym -> { impl, real, prime } (ancre d'IV du site)
   const [tick, setTick] = React.useState(0);           // re-render quand le store avance
   const oppFetching = React.useRef({});                // garde : 1 fetch matrice par indice
   const oppReal = React.useRef({});                    // ρ réalisée (Pearson) mémoïsée par indice
   const [activity, setActivity] = React.useState(null); // { account, shared, nameMap } — activité récente
   const [now, setNow] = React.useState(() => new Date());   // statut marché (même source que l'en-tête)
-  const [ivByIndex, setIvByIndex] = React.useState({});     // IV ATM RÉELLE par indice (Cboe, /api/iv/:index)
+  const [ivByIndex, setIvByIndex] = React.useState({});     // IV ATM RÉELLE par indice (/api/iv/:index)
   React.useEffect(() => { const id = setInterval(() => setNow(new Date()), 30000); return () => clearInterval(id); }, []);
   React.useEffect(() => {
-    // IV réelle Cboe pour CHAQUE indice (mapping ETF pour CAC/DAX géré côté API). Caché 15 min par le CDN.
+    // IV réelle pour CHAQUE indice (lue sur son ETF, géré côté API). Caché 15 min par le CDN.
     (window.DXMock?.indices || []).forEach(ix => {
       fetch(`/api/iv/${ix.symbol}?dte=30`).then(r => r.ok ? r.json() : null).then(d => {
         const iv = d && (d.iv ?? d.iv_atm);
@@ -124,8 +124,8 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
   }, [cloudOn, loadActivity]);
 
   React.useEffect(() => {
-    // Vol SPX réelle (IV ATM Cboe + HV). La ρ implicite / prime NE vient PLUS d'ici :
-    // elle est calculée dans l'effet ci-dessous à partir de l'ANCRE Cboe du store
+    // Vol SPX réelle (IV ATM + HV). La ρ implicite / prime NE vient PLUS d'ici :
+    // elle est calculée dans l'effet ci-dessous à partir de l'ANCRE d'IV du store
     // (même chiffre que le Lab / le score / le finder), pas d'un proxy VIX.
     fetch('/api/vol/spx').then(r => r.ok ? r.json() : null).catch(() => null).then(vol => setMktData({ vol }));
     // S'assurer que le store charge/score les 5 indices ; re-render à l'avancement
@@ -138,7 +138,7 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
   }, []);
 
   // Prime de corrélation par indice — MÊME ANCRE que le Lab / le score / le finder :
-  //  · ρ implicite = ancre Cboe vega-pondérée de l'INDICE (store, résolue par le scoring),
+  //  · ρ implicite = ancre d'IV vega-pondérée de l'INDICE (store, résolue par le scoring),
   //  · ρ réalisée  = Pearson réel (endpoint matrice, top composants) — 1 seule fetch/indice.
   // Remplace l'ancien proxy VIX + « ρ_réel + 0,08 » (qui fabriquait une prime ~+8 pts et
   // affichait une ρ ≠ du reste du site). Le repli mock (is_fallback) n'est JAMAIS pris pour
@@ -174,7 +174,7 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
   const vol   = mktData?.vol;
   const ivAtm = vol?.iv_atm ?? null;
   const hv30d = vol?.hv30   ?? null;
-  // ρ implicite + prime du SPX = ANCRE Cboe du site (oppRho), pas un proxy VIX → exactement
+  // ρ implicite + prime du SPX = ANCRE d'IV du site (oppRho), pas un proxy VIX → exactement
   // le même chiffre que le Correlation Lab, le score et le finder pour le SPX.
   const spxRho = oppRho.SPX || null;
   const rhoI   = spxRho ? spxRho.impl : null;
@@ -201,7 +201,7 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
         : "La prime de corrélation est ~nulle : ni chère, ni bon marché. Rien ne justifie d'initier une dispersion sur ce seul chiffre.";
 
   const marketCards = [
-    { label: 'IV ATM SPX', value: ivAtm != null ? ivAtm.toFixed(1) : '···', unit: '%', accent: 'var(--warn)', hint: vol?.source === 'cboe_delayed' ? 'Cboe' : 'Est.' },
+    { label: 'IV ATM SPX', value: ivAtm != null ? ivAtm.toFixed(1) : '···', unit: '%', accent: 'var(--warn)', hint: vol?.source === 'alpaca' ? 'Alpaca' : 'Est.' },
     { label: 'ρ implicite SPX', value: rhoI != null ? rhoI.toFixed(2) : '···', accent: 'var(--accent)' },
     { label: 'Prime ρ', value: prime != null ? (prime >= 0 ? '+' : '') + prime : '···', unit: prime != null ? 'pts' : '', accent: prime != null && prime > 0 ? 'var(--pos)' : 'var(--neg)' },
     { label: 'HV 30j SPX', value: hv30d != null ? hv30d.toFixed(1) : '···', unit: '%', accent: 'var(--info)', hint: 'Yahoo Finance' },
@@ -256,7 +256,7 @@ function Dashboard({ onNav, lists, mode, moduleCtx, onModuleCtx }) {
     const snap = (window.DXStore?.getIndexData(ix.symbol) || {}).snap || (window.DXMock?.getSnapshot ? window.DXMock.getSnapshot(ix.symbol) : null);
     const iv = ivByIndex[ix.symbol] != null ? ivByIndex[ix.symbol]
       : ((ix.symbol === 'SPX' && ivAtm != null) ? ivAtm : (snap?.iv_est ?? null));
-    const pr = (oppRho[ix.symbol] || {}).prime ?? null;   // ancre Cboe du site (null tant que non mesurée)
+    const pr = (oppRho[ix.symbol] || {}).prime ?? null;   // ancre d'IV du site (null tant que non mesurée)
     return { symbol: ix.symbol, label: INDEX_LABELS[ix.symbol] || ix.symbol, iv, prime: pr };
   });
 

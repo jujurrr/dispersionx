@@ -23,7 +23,7 @@
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
 // ── Coût round-trip d'une jambe ─────────────────────────────────────────────
-// spreadPct       : spread bid/ask du straddle ATM en % du mid (réel Cboe, ou table historique).
+// spreadPct       : spread bid/ask du straddle ATM en % du mid (réel du jour, ou table historique).
 // straddlePremium : prime du straddle POUR UN CONTRAT, en $ — c'est-à-dire déjà multipliée par la
 //                   taille du contrat. C'est exactement ce que renvoie
 //                   window.DXRisk.straddleGreeks().premium, la source de Construction ; pas de

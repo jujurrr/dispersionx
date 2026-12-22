@@ -203,7 +203,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
     window.DXLoader ? (
       <window.DXLoader title="Chargement de la position" steps={[
         'Récupération de la stratégie et des snapshots…',
-        'Reprise au marché réel (spot + IV Cboe)…',
+        'Reprise au marché réel (spot + IV)…',
         'Calcul du P&L et des grecs au DTE restant…',
       ]} />
     ) : (
@@ -315,7 +315,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           {isOpen && data.strategy && (
-            <button onClick={() => refreshLive()} disabled={liveLoading} title="Recalculer au marché réel (Cboe, différé 15 min)"
+            <button onClick={() => refreshLive()} disabled={liveLoading} title="Recalculer au marché réel (différé 15 min)"
               style={{ display: 'inline-flex', alignItems: 'center', gap: 6, font: '600 12px/1 var(--font-sans)', padding: '8px 14px', borderRadius: 'var(--radius)', border: `1px solid ${liveOn ? 'var(--pos)' : 'var(--border)'}`, background: liveOn ? 'var(--pos-soft)' : 'transparent', color: liveOn ? 'var(--pos-bright)' : 'var(--text-soft)', cursor: liveLoading ? 'default' : 'pointer' }}>
               <span style={{ width: 7, height: 7, borderRadius: '50%', background: liveLoading ? 'var(--warn)' : liveOn ? 'var(--pos)' : 'var(--text-dim)', animation: liveLoading ? 'pulse 1.2s infinite' : 'none' }} />
               {liveLoading ? 'Actualisation…' : liveOn ? 'En direct' : 'Actualiser'}
@@ -369,13 +369,13 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
           <span style={{ color: 'var(--info)', font: '700 13px/1 var(--font-mono)', flexShrink: 0 }}>i</span>
           <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>
             {liveLoading
-              ? 'Reprise au marché réel en cours (Cboe, différé 15 min)…'
+              ? 'Reprise au marché réel en cours (différé 15 min)…'
               : 'Suivi théorique — grecs recalculés au DTE restant. Le P&L de marché apparaît dès qu’une reprise réussit (bouton « Actualiser ») ou via le relevé automatique.'}
           </span>
         </div>
       )}
 
-      {/* Bannière suivi réel : P&L mark-to-market piloté par spot + IV Cboe.
+      {/* Bannière suivi réel : P&L mark-to-market piloté par spot + IV réels.
           « En direct » (live) prime sur le dernier relevé persisté (mtm). */}
       {(liveOn || (!liveOn && data.mtm)) && (() => {
         const cov = coverage;
@@ -383,7 +383,7 @@ function PositionDetail({ positionId, onNav, addToast, mode }) {
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '10px 16px', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderLeft: '3px solid var(--pos)', borderRadius: 'var(--radius-lg)', flexWrap: 'wrap' }}>
             <span style={{ color: 'var(--pos-bright)', font: '700 13px/1 var(--font-mono)', flexShrink: 0 }}>✓</span>
             <span style={{ font: 'var(--type-body-sm)', color: 'var(--text-soft)' }}>
-              {liveOn ? 'En direct' : 'Suivi mark-to-market'} — P&L théorique au mid <strong style={{ color: 'var(--text)' }}>piloté par le spot et l'IV réels</strong> (Cboe, différé 15 min).
+              {liveOn ? 'En direct' : 'Suivi mark-to-market'} — P&L théorique au mid <strong style={{ color: 'var(--text)' }}>piloté par le spot et l'IV réels</strong> (différé 15 min).
               {cov && ` ${cov.priced}/${cov.total} jambes valorisées au marché.`}
               {asof && ` ${liveOn ? 'À' : 'Dernier relevé'} ${dxLocalDateTime(asof)}.`}
             </span>

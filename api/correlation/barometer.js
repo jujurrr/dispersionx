@@ -10,7 +10,7 @@ export const config = { runtime: 'edge' };
 import { allow, tooMany } from '../_lib/ratelimit.js';
 
 import { proxyEtf } from '../_lib/proxy-scale.js';
-import { cboeIvBundle } from '../_lib/cboe.js';
+import { ivBundle } from '../_lib/market-data.js';
 import { impliedCorrelation, vegaWeights, pearson } from '../_lib/dispersion-math.js';
 
 async function fetchSeries(symbol) {
@@ -94,15 +94,15 @@ export default async (req) => {
   const percentile = Math.round((below / implVals.length) * 100);
   const prime = Number(((cur.impl - cur.real) * 100).toFixed(1));
 
-  // ── Valeur ACTUELLE en IV RÉELLE (options Cboe) : ρ_impl option-implied du
+  // ── Valeur ACTUELLE en IV RÉELLE (options cotées) : ρ_impl option-implied du
   //    panier (formule CBOE, vega-pondérée), cohérente avec le score/finder/lab.
   //    Le PERCENTILE, lui, reste calculé sur la série HV 2 ans (pas d'historique
   //    d'options) — méthode cohérente pour un rang fiable. Fail-safe : null. ──
   let implIv = null, primeIv = null, implIvSrc = 'hv_proxy';
   try {
     const bundles = await Promise.all([
-      cboeIvBundle(index, 30).catch(() => null),
-      ...valid.map(t => cboeIvBundle(t, 30).catch(() => null)),
+      ivBundle(index, 30).catch(() => null),
+      ...valid.map(t => ivBundle(t, 30).catch(() => null)),
     ]);
     const sI = bundles[0]?.iv > 0 ? bundles[0].iv / 100 : null;
     const names = valid.map((t, i) => ({

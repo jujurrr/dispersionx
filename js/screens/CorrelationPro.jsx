@@ -207,7 +207,7 @@ function CorrelationBarometer({ index, compact, onNav }) {
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
               <PrimeGauge implied={cur.impl_iv != null ? cur.impl_iv : cur.impl} realized={cur.real} size={230} />
               <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', textAlign: 'center', marginTop: 2 }}>
-                {cur.impl_iv != null ? 'ρ implicite = options Cboe (aujourd’hui)' : 'ρ implicite = estimée (HV)'}
+                {cur.impl_iv != null ? 'ρ implicite = options cotées (aujourd’hui)' : 'ρ implicite = estimée (HV)'}
               </div>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -217,7 +217,7 @@ function CorrelationBarometer({ index, compact, onNav }) {
               </div>
               <BaroChart series={data.series} />
               <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', lineHeight: 1.5 }}>
-                Une dispersion (long composants / short indice) profite quand la corrélation réalisée finit sous l'implicite. Plus le percentile est haut, plus la corrélation est chère à vendre. <em>ρ implicite actuelle = options Cboe ; percentile = rang sur 2 ans (méthode HV, faute d'historique d'options). Estimé — indicatif.</em>
+                Une dispersion (long composants / short indice) profite quand la corrélation réalisée finit sous l'implicite. Plus le percentile est haut, plus la corrélation est chère à vendre. <em>ρ implicite actuelle = options cotées ; percentile = rang sur 2 ans (méthode HV, faute d'historique d'options). Estimé — indicatif.</em>
               </div>
             </div>
           </div>

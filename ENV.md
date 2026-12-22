@@ -12,8 +12,10 @@ si besoin) avant le lancement.
 `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`,
 `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET`, `FINNHUB_API_KEY`.
 
-*(Sans aucune variable, l'app tourne quand même en **mode invité** avec les données
-gratuites Cboe — mais sans comptes, sans paiement et avec des cotations limitées.)*
+Et pour les **données d'options** (IV, grecs, spreads) : `ALPACA_API_KEY_ID`, `ALPACA_API_SECRET_KEY`.
+
+*(Sans aucune variable, l'app tourne quand même en **mode invité** — mais sans comptes,
+sans paiement, et avec des volatilités implicites **estimées** depuis les clôtures.)*
 
 ---
 
@@ -47,12 +49,21 @@ gratuites Cboe — mais sans comptes, sans paiement et avec des cotations limit�
 | Variable | Requis | Rôle / conséquence si absente |
 |---|---|---|
 | `FINNHUB_API_KEY` | Recommandé | Cotations temps réel + calendrier des résultats. Absente → repli Alpaca/Yahoo, cotations limitées. |
-| `ALPACA_API_KEY_ID` | Non | Repli cotations (Alpaca IEX, différé 15 min). |
-| `ALPACA_API_SECRET_KEY` | Non | Idem (paire avec la précédente). |
-| `ALPACA_DATA_FEED` | Non | Flux Alpaca (défaut `iex`). |
-| `MARKETDATA_API_TOKEN` | Non | Repli chaîne d'options (MarketData.app). Le Cboe gratuit couvre l'essentiel. |
+| `ALPACA_API_KEY_ID` | **Oui** (options) | **Source des IV, grecs et spreads d'options** (flux « indicative », différé 15 min, compte gratuit). Absente → toutes les IV sont estimées. Sert aussi de repli aux cotations et aux clôtures. |
+| `ALPACA_API_SECRET_KEY` | **Oui** (options) | Idem (paire avec la précédente). |
+| `ALPACA_DATA_FEED` | Non | Flux Alpaca des **cotations d'actions** (défaut `iex`). |
+| `MARKETDATA_API_TOKEN` | Non | Repli chaîne d'options (MarketData.app, ~100 crédits/jour en gratuit). |
 
-> **Sans clé** : Cboe (IV/HV/chaînes différées) et Yahoo Finance fonctionnent déjà.
+> **Sans clé** : seul Yahoo Finance (clôtures → HV) fonctionne.
+>
+> **Quota Alpaca** : 200 requêtes/min pour **tout le site** (une seule clé). Le cache partagé
+> Supabase (`SUPABASE_SERVICE_KEY`) est ce qui permet de tenir : ne pas l'enlever.
+>
+> ⚠️ **Licence** : Alpaca interdit de redistribuer ses données à des tiers. Convient au
+> développement et à l'usage personnel, **pas** à une exploitation commerciale (cf. `LANCEMENT.md`).
+>
+> **Cboe** : source d'origine, abandonnée le 19/11/2026 — le Cboe interdit l'extraction
+> automatique de ses cotations différées et bloque désormais ces accès (403). Ne pas contourner.
 
 ## Serveur — E-mails & tâches planifiées (crons)
 

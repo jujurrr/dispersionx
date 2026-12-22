@@ -1,32 +1,32 @@
 // GET /api/options/atm?symbol=AAPL&dte=30
-// IV ATM + grecs RÉELS depuis la chaîne d'options différée du Cboe
-// (15 min de délai, gratuit, sans clé). Repli : MarketData.app si token.
+// IV ATM + grecs RÉELS du call ATM à l'échéance cotée la plus proche (différés
+// 15 min ; un indice est lu sur son ETF). Repli : MarketData.app si token.
 export const config = { runtime: 'edge' };
 
 import { allow, tooMany } from '../_lib/ratelimit.js';
 import { cleanSymbol } from '../_lib/symbols.js';
 
-import { fetchCboeChain, atmGreeks, cboeSymbol } from '../_lib/cboe.js';
+import { ivBundle } from '../_lib/market-data.js';
 
 const MD_BASE = 'https://api.marketdata.app/v1/options/chain';
 
-async function fetchFromCboe(symbol, dte) {
-  const chain = await fetchCboeChain(symbol);
-  if (!chain) return null;
-  const g = atmGreeks(chain.spot, chain.options, dte);
-  if (!g || g.iv == null) return null;
+async function fetchAtm(symbol, dte) {
+  const b = await ivBundle(symbol, dte);
+  const g = b?.greeks;
+  if (!g) return null;
   return {
     symbol,
-    underlying_price: chain.spot,
+    underlying: b.underlying,
+    underlying_price: b.spot,
     strike: g.strike,
     expiry: g.expiry,
     dte: g.dte,
     iv: g.iv,
-    iv30: chain.iv30,
+    iv30: b.iv30,
     mid: g.mid,
     greeks: { delta: g.delta, gamma: g.gamma, vega: g.vega, theta: g.theta, strike: g.strike, expiry: g.expiry },
-    asof: chain.asof,
-    source: 'cboe_delayed',
+    asof: b.asof,
+    source: b.source,
   };
 }
 
@@ -69,9 +69,9 @@ export default async (req) => {
   const dte = parseInt(q.get('dte') || '30', 10);
   if (!symbol) return Response.json({ error: 'no_symbol' }, { status: 400 });
 
-  // 1) Cboe — gratuit, réel, différé 15 min (couvre indices + actions US)
+  // 1) Source principale — réelle, différée 15 min (actions US, ETF, indices via ETF)
   try {
-    const res = await fetchFromCboe(symbol, dte);
+    const res = await fetchAtm(symbol, dte);
     if (res?.iv) {
       return Response.json(res, {
         headers: {
@@ -90,5 +90,5 @@ export default async (req) => {
     } catch { /* pas de données */ }
   }
 
-  return Response.json({ error: 'no_iv_data', symbol, cboe_symbol: cboeSymbol(symbol) }, { status: 502 });
+  return Response.json({ error: 'no_iv_data', symbol }, { status: 502 });
 };

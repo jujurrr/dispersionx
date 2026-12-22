@@ -10,20 +10,20 @@ erreur 5xx, le client (`js/api.js`) bascule automatiquement sur les données moc
 |------------------------------------|----------------------|---------------|
 | `GET  /api/health`                 | `health.mjs`         | Alpaca /clock |
 | `POST /api/quotes/batch`           | `quotes-batch.mjs`   | Alpaca data   |
-| `GET  /api/iv/:symbol`             | `iv.mjs`             | **Cboe delayed CDN** (IV réelles, différé 15 min, gratuit, sans clé) |
-| `GET  /api/indices/:sym/snapshot`  | `index-snapshot.mjs` | Alpaca/Yahoo (barres) + Cboe (IV réelle) |
+| `GET  /api/iv/:symbol`             | `iv.mjs`             | **Alpaca options** (IV réelles, différé 15 min, clé gratuite) |
+| `GET  /api/indices/:sym/snapshot`  | `index-snapshot.mjs` | Alpaca/Yahoo (barres) + Alpaca options (IV réelle) |
 | `GET  /api/indices/:sym/components`| `index-components.mjs` | FMP (etf-holder / constituent) |
-| `GET  /api/options/atm`            | `options-atm.mjs`    | Cboe delayed (IV + greeks réels) ; repli MarketData.app |
-| `POST /api/vol/ticker`             | `vol-ticker.mjs`     | Cboe (IV + clôtures) ; repli Yahoo/HV |
-| `GET  /api/vol/spx`                | `vol-spx.mjs`        | Cboe `_SPX` (IV + terme + HV du vrai indice) |
-| `POST /api/stocks/auto-score`      | `stocks-auto-score.mjs` | Cboe (IV réelles titre + indice) + clôtures |
-| `POST /api/risk/portfolio`         | `risk-portfolio.mjs` | Cboe (IV réelles) + clôtures |
+| `GET  /api/options/atm`            | `options-atm.mjs`    | Alpaca options (IV + greeks réels) ; repli MarketData.app |
+| `POST /api/vol/ticker`             | `vol-ticker.mjs`     | Alpaca options (IV) + clôtures Yahoo ; repli HV |
+| `GET  /api/vol/spx`                | `vol-spx.mjs`        | Options SPY (IV + terme) + HV du vrai indice (`^GSPC`) |
+| `POST /api/stocks/auto-score`      | `stocks-auto-score.mjs` | Alpaca options (IV réelles titre + indice) + clôtures |
+| `POST /api/risk/portfolio`         | `risk-portfolio.mjs` | Alpaca options (IV réelles) + clôtures |
 
-> **Données de volatilité** : depuis juillet 2026, l'IV vient des chaînes d'options
-> différées 15 min du CDN public du Cboe (`cdn.cboe.com/api/global/delayed_quotes`) —
-> vraies IV de marché, gratuites, sans clé ni quota. Le champ `iv30` du Cboe est la
-> valeur comparable à celle affichée par IBKR. La HV est calculée sur les clôtures
-> historiques Cboe (ajustées des splits), repli Yahoo pour les valeurs non-US.
+> **Données de volatilité** : depuis décembre 2026, l'IV vient de l'API options d'Alpaca
+> (flux « indicative », différé 15 min) — le CDN du Cboe, utilisé jusque-là, bloque les
+> accès automatisés depuis le 19/11/2026. Les indices sont lus sur leur ETF (SPX→SPY…).
+> La HV est calculée sur les clôtures Yahoo (ajustées des splits), repli Alpaca. Tout est
+> dans `api/_lib/market-data.js`, avec les contraintes de quota.
 > Ces fonctions sont des ré-exports des handlers `api/**` (Vercel) — source unique.
 
 > Les snapshots d'indices passent par l'ETF proxy (SPX→SPY, NDX→QQQ, DJI→DIA,
