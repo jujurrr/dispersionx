@@ -177,7 +177,7 @@ function ScoreModal({ indexSymbol, stockTicker, duration, lists, onClose, onAdde
                   ce coût impossible à rater dès qu'il est élevé, indépendamment du modèle de score. */}
               {scoring.spread_pct_real != null && scoring.spread_pct_real > 8 && (
                 <WarningPanel tone={scoring.spread_pct_real > 15 ? 'neg' : 'warn'}>
-                  Coût d'exécution <strong>{scoring.spread_pct_real > 15 ? 'très élevé' : 'élevé'}</strong> — le spread bid/ask du straddle ATM vaut <strong>{scoring.spread_pct_real.toFixed(0)} % du prix</strong>{scoring.cost_source === 'estimated' ? ' (estimé — options peu ou pas cotées)' : ' (réel)'}. C'est le facteur qui <strong>décide du P&L net</strong> : à ce niveau, une dispersion sur ce nom peut être <strong>non rentable net de frais</strong>, même avec un bon score. Le score classe l'apport à la dispersion, <strong>pas le coût de le trader</strong>.
+                  Coût d'exécution <strong>{scoring.spread_pct_real > 15 ? 'très élevé' : 'élevé'}</strong> — le spread bid/ask du straddle ATM vaut <strong>{scoring.spread_pct_real.toFixed(0)} % du prix</strong>{scoring.cost_source === 'estimated' ? ' (estimé — jamais mesuré sur ce titre)' : scoring.cost_source === 'historical' ? ' (médiane 2022-2026 — pas de mesure récente en séance)' : ' (réel, mesuré en séance)'}. C'est le facteur qui <strong>décide du P&L net</strong> : à ce niveau, une dispersion sur ce nom peut être <strong>non rentable net de frais</strong>, même avec un bon score. Le score classe l'apport à la dispersion, <strong>pas le coût de le trader</strong>.
                 </WarningPanel>
               )}
 

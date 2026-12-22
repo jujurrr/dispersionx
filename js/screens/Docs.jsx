@@ -27,6 +27,7 @@ function Docs({ mode }) {
   const sources = [
     { status: 'Volatilité implicite & HV', desc: 'Alpaca (options US, flux indicatif différé ~15 min) : IV ATM réelle par échéance, interpolée en variance au DTE choisi. Chaque indice est lu sur son ETF coté : SPY, QQQ, DIA, et EWQ / EWG pour le CAC 40 / DAX 40. Les composants européens sans options US sont estimés (décroissance temporelle).' },
     { status: 'Grecs (Δ, Γ, vega, theta)', desc: 'Calculés en Black-Scholes sur straddle ATM (strike fixe), à partir du spot et de l\'IV réels. Le delta net part ~neutre et dérive avec le sous-jacent (gamma).' },
+    { status: 'Spreads (coût d\'exécution)', desc: 'Écart bid/ask du straddle ATM, mesuré en pleine séance US et conservé une semaine. Les cotations de clôture, 2 à 3 fois plus larges, sont écartées. À défaut de mesure récente : médiane 2022-2026 du titre, puis estimation (toujours le cas des composants européens).' },
     { status: 'Prix', desc: 'Yahoo Finance (clôtures + variations jour / semaine) et Finnhub (quasi temps réel), agrégés. Données différées — usage pédagogique.' },
     { status: 'Corrélation', desc: 'ρ implicite (baromètre ~2 ans + rang percentile) vs ρ̂ réalisée multi-fenêtre (20 / 60 / 120 / 252 j) ; prime de corrélation et z-score.' },
     { status: 'Résultats (earnings)', desc: 'Calendrier des résultats à venir — avertissement quand une date tombe dans la fenêtre de la stratégie.' },

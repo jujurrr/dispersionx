@@ -16,6 +16,7 @@ import { recordIv, ivRankFromHistory } from '../_lib/iv-history.js';
 import { IV_RANK_TABLE } from '../_lib/iv-rank-data.js';
 import { recordSignal } from '../_lib/signal-history.js';
 import { pearson } from '../_lib/dispersion-math.js';
+import '../../js/lib/corr-cost-data.js';   // → globalThis.DXCostComp : spreads médians mesurés 2022-2026
 
 const R = 0.043;
 const RHO_IMPL_EST = 0.65;
@@ -296,12 +297,15 @@ export default async (req) => {
   const idioVol   = hv * Math.sqrt(Math.max(0, 1 - rho * rho));               // points de vol annualisés
   const idioScore = Math.round(clampS(idioVol * 2.2));                        // ~25 %→55, ~45 %→99
 
-  // Liquidité RÉELLE des options : spread bid/ask du straddle ATM, en % du mid.
-  // Serré = liquide. Le PRIX n'est PAS un proxy de liquidité (les noms illiquides
-  // ont souvent un prix élevé) → on ne l'utilise plus. Repli neutre-bas si options
-  // non cotées (nom peu tradeable).
-  const atmSpreadPct = ivOpt?.greeks?.spreadPct > 0 ? ivOpt.greeks.spreadPct : null;
-  const liqScore     = atmSpreadPct != null ? Math.round(clampS(100 - atmSpreadPct * 3.5)) : 45;
+  // Liquidité RÉELLE des options : spread bid/ask du straddle ATM, en % du mid, mesuré
+  // en pleine séance ; à défaut, sa médiane 2022-2026 au même tenor. Jamais la cotation
+  // de clôture, 2 à 3 fois plus large. Serré = liquide. Le PRIX n'est PAS un proxy de
+  // liquidité (les noms illiquides ont souvent un prix élevé) → on ne l'utilise plus.
+  // Repli neutre-bas si le titre n'a jamais été mesuré.
+  const atmSpreadPct  = ivOpt?.greeks?.spreadPct > 0 ? ivOpt.greeks.spreadPct : null;
+  const histSpreadPct = globalThis.DXCostComp[sym]?.sp[ivTi] ?? null;
+  const spreadPct     = atmSpreadPct ?? histSpreadPct;
+  const liqScore      = spreadPct != null ? Math.round(clampS(100 - spreadPct * 3.5)) : 45;
 
   const W = { correlation: 0.45, iv_rank: 0.20, event: 0.15, idio: 0.10, liquidity: 0.10 };
   // ── V1 : somme pondérée des 5 sous-scores ──
@@ -363,20 +367,21 @@ export default async (req) => {
     vol_attractive:     { score: ivRankScore,  reason: `IV rank ${ivRank}% — IV ${iv.toFixed(1)}% vs HV ${hv.toFixed(1)}% (${ivRank <= 40 ? "vol bon marché à l'achat" : ivRank >= 65 ? "vol chère à l'achat" : 'vol moyenne'})` },
     earnings_catalyst:  { score: evScore,      reason: evReason },
     idio_vol:           { score: idioScore,    reason: `Vol idio ${idioVol.toFixed(0)}% (HV ${hv.toFixed(0)}% × √(1−ρ²)) — mouvement propre, indépendant de l'indice` },
-    liquidity:          { score: liqScore,     reason: atmSpreadPct != null ? `Spread straddle ATM ${atmSpreadPct.toFixed(1)}% (réel) — ${atmSpreadPct <= 3 ? 'liquide' : atmSpreadPct <= 8 ? 'moyen' : 'large / illiquide'}` : 'Options non cotées — liquidité incertaine' },
+    liquidity:          { score: liqScore,     reason: spreadPct != null ? `Spread straddle ATM ${spreadPct.toFixed(1)}% (${atmSpreadPct != null ? 'réel, en séance' : 'médiane 2022-2026'}) — ${spreadPct <= 3 ? 'liquide' : spreadPct <= 8 ? 'moyen' : 'large / illiquide'}` : 'Aucun spread mesuré — liquidité incertaine' },
   };
 
-  // Coût d'exécution. On utilise le spread bid/ask RÉEL du straddle ATM dès qu'il
-  // est coté — il est déjà calculé plus haut pour le sous-score de liquidité, il n'y a aucune
-  // raison de lui préférer une formule. Repli sur une estimation quand le nom n'est pas coté :
-  // spread plus large pour les noms chers en vol et peu liquides (proxy de liquidité = prix).
+  // Coût d'exécution. On utilise le spread bid/ask MESURÉ du straddle ATM (en séance, sinon sa
+  // médiane historique) — il est déjà calculé plus haut pour le sous-score de liquidité, il n'y a
+  // aucune raison de lui préférer une formule. Repli sur une estimation pour un nom jamais mesuré
+  // (toujours le cas des composants européens) : spread plus large pour les noms chers en vol et
+  // peu liquides (proxy de liquidité = prix).
   //
   // Unité unique : POURCENTAGE du mid du straddle, comme atmSpreadPct. Auparavant l'estimation
   // était une FRACTION (0.14) et le réel un POURCENTAGE (3.28), et les deux alimentaient le même
   // champ `spread_pct_real` — deux unités pour une seule grandeur. (Ordre de grandeur mesuré sur
   // ThetaData 2022-2026 : ~12 % pour un composant typique, ~3 % pour une méga-cap liquide.)
   const spreadPctEst  = Math.max(3, Math.min(120, 5 + iv * 0.30 + Math.max(0, (60 - Math.min(60, price)) / 60) * 35));
-  const spreadPctUsed = atmSpreadPct != null ? atmSpreadPct : spreadPctEst;
+  const spreadPctUsed = spreadPct ?? spreadPctEst;
   const costSpread    = Number((spreadPctUsed / 100 * 12).toFixed(1));
   // Coût earnings majoré si un résultat tombe DANS la fenêtre (IV crush / gap).
   const costEarnings = Number(((0.6 + (iv / 100) * 1.2) * (earningsInStrategy ? 1.7 : 1)).toFixed(1));
@@ -407,7 +412,7 @@ export default async (req) => {
     details: [
       `IV : ${!ivReal ? 'estimée (HV×1.15)' : ivSrc === 'marketdata' ? 'réelle MarketData' : `réelle Alpaca${ivStale ? ` (du ${String(ivOpt.asof).slice(0, 10)}, source momentanément injoignable)` : ''}`}`,
       `ρ implicite : ${implReal ? 'réelle du panier' : 'défaut 0.65'}`,
-      `Spread options : ${spreadReal ? 'réel (chaîne ATM)' : 'estimé'}`,
+      `Spread options : ${spreadReal ? `réel, mesuré en séance le ${ivOpt.greeks.spreadOn}` : histSpreadPct != null ? 'médiane 2022-2026 (pas de mesure récente en séance)' : 'estimé'}`,
       `IV Rank : ${ivRankMethod === 'true_iv' ? `réel (${ivHistoryDays} j)` : ivRankMethod === 'true_iv_snapshot' ? 'réel (plage 52 sem. mesurée)' : 'estimé (HV 1 an)'}`,
     ],
   };
@@ -457,7 +462,7 @@ export default async (req) => {
       comp_c_costs: compCcosts,
       rho_implicit_final: rhoImpl, rho_impl_source: rhoImplSrc, corr_risk_premium: Number((rhoImpl - rho).toFixed(3)), rho_real_expected: rho,
       // spread_pct_real : toujours en % du mid du straddle ATM ; cost_source dit d'où il vient.
-      cost_source: atmSpreadPct != null ? 'real_bidask' : 'estimated', spread_pct_real: Number(spreadPctUsed.toFixed(2)), cost_spread: costSpread, cost_earnings: costEarnings,
+      cost_source: atmSpreadPct != null ? 'real_bidask' : histSpreadPct != null ? 'historical' : 'estimated', spread_pct_real: Number(spreadPctUsed.toFixed(2)), cost_spread: costSpread, cost_earnings: costEarnings,
       subscores, composite_score: { score },
       pipeline: { rho_per_window: { 20: Number((rho + 0.02).toFixed(3)), 60: rho, 120: Number((rho - 0.01).toFixed(3)) }, weights_normalized: { 20: 0.25, 60: 0.50, 120: 0.25 }, blend: rho, regime_factor: 1.0, rho_hat_final: rho },
       recommendation: rec,

@@ -11,9 +11,15 @@ process.env.ALPACA_API_KEY_ID = 'id';
 process.env.ALPACA_API_SECRET_KEY = 'secret';
 process.env.SUPABASE_URL = 'https://supabase.test';
 process.env.SUPABASE_SERVICE_KEY = 'service';
-const { ivBundle, fetchClosesSmart, SURFACE_V } = await import('../api/_lib/market-data.js');
+const { ivBundle, fetchClosesSmart, isSessionQuote, SURFACE_V } = await import('../api/_lib/market-data.js');
+const autoScore = (await import('../api/stocks/auto-score.js')).default;
 
 const DAY = 86400000, SPOT = 100, SIGMA = 0.2;
+// Dernière séance US : un instant en pleine séance, un autre dans ses toutes dernières minutes.
+const iso = (ts) => new Date(ts).toISOString();
+let t = Date.now(); while (!isSessionQuote(iso(t))) t -= 600000;
+const IN_SESSION = iso(t); while (isSessionQuote(iso(t))) t += 60000;
+const AT_CLOSE = iso(t);
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 
 // Chaîne d'options de vol constante : 2 échéances, strikes de 60 à 140 tous les 2,5.
@@ -40,8 +46,7 @@ function chain(sym, from, to, { withIv, adjusted, quotedAt }) {
 }
 
 // Installe le faux réseau et renvoie le journal des appels ({ host, path, params }).
-function network({ down = false, yahooDown = false, withIv = true, first429 = false, adjusted = false, quotedDaysAgo = 0, cache = new Map() } = {}) {
-  const quotedAt = new Date(Date.now() - quotedDaysAgo * DAY).toISOString();
+function network({ down = false, yahooDown = false, withIv = true, first429 = false, adjusted = false, quotedAt = IN_SESSION, cache = new Map() } = {}) {
   const calls = [];
   let refused = false;
   globalThis.fetch = async (url, opts = {}) => {
@@ -117,7 +122,7 @@ test('séries ajustées après une fusion (SWKS1…) → ignorées, seule la sé
 });
 
 test('titre radié (dernière cotation il y a plus de 5 j) → aucune IV, jamais présentée comme du jour', async () => {
-  network({ quotedDaysAgo: 80 });
+  network({ quotedAt: iso(Date.now() - 80 * DAY) });
   assert.equal(await ivBundle('CCE'), null);
 });
 
@@ -150,6 +155,35 @@ test('source en panne → dernière VRAIE IV (≤ 4 j), marquée `stale` ; au-de
   assert.equal(b.stale, true);
   assert.equal(await ivBundle('GGG'), null);
   assert.equal(await ivBundle('HHH'), null);   // jamais vu : rien à resservir
+});
+
+test('spread : mesuré en séance, gardé le soir — jamais la cotation de clôture', async () => {
+  const { cache } = network();
+  assert.equal((await ivBundle('SSA', 30, { spot: SPOT })).greeks.spreadPct, 2);      // 0,99 / 1,01
+  // Même titre relu après la clôture : la surface est re-téléchargée, le spread de séance reste.
+  const { payload } = cache.get('ATM:SSA');
+  const old = { payload, fetched_at: iso(Date.now() - 3.5 * DAY) };
+  network({ quotedAt: AT_CLOSE, cache: new Map([['ATM:SSB', old]]) });
+  const evening = await ivBundle('SSB', 30, { spot: SPOT });
+  assert.equal(evening.asof, AT_CLOSE);
+  assert.equal(evening.greeks.spreadPct, 2);
+  assert.equal(evening.greeks.spreadOn, IN_SESSION.slice(0, 10));
+  // Jamais vu en séance → rien, plutôt qu'un chiffre faux.
+  assert.equal((await ivBundle('SSC', 30, { spot: SPOT })).greeks.spreadPct, null);
+});
+
+test('score : coût mesuré en séance, sinon médiane 2022-2026 du titre, sinon estimé', async () => {
+  const cost = async (stock_symbol, quotedAt) => {
+    network({ quotedAt });
+    const r = await autoScore(new Request('https://x/api/stocks/auto-score', { method: 'POST', body: JSON.stringify({ index_symbol: 'SPX', stock_symbol, duration_days: 30 }) }));
+    const { scoring } = await r.json();
+    return [scoring.cost_source, scoring.alt_cost, scoring.confidence.details.find(d => d.startsWith('Spread'))];
+  };
+  const [src, used, detail] = await cost('NVDA', IN_SESSION);
+  assert.deepEqual([src, used], ['real_bidask', 2]);
+  assert.match(detail, new RegExp('mesuré en séance le ' + IN_SESSION.slice(0, 10)));
+  assert.deepEqual((await cost('MSFT', AT_CLOSE)).slice(0, 2), ['historical', globalThis.DXCostComp.MSFT.sp[0]]);
+  assert.equal((await cost('BRK.B', AT_CLOSE))[0], 'estimated');                      // absent de la table
 });
 
 test('clôtures : Yahoo d’abord (préserve le quota d’options), Alpaca en secours', async () => {

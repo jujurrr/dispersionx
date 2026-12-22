@@ -232,7 +232,7 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
         const mcap = mcapMap[t] != null ? mcapMap[t] : null;
         const weight = (weightMap[t] != null ? weightMap[t] : (idxWeights[t] != null ? idxWeights[t] : null));
         // spread_pct = spread bid/ask RÉEL du straddle ATM (% du mid), mesuré sur les options cotées
-        // à ~30 j. null si le nom n'est pas coté → le panneau de coût se replie sur DXCostComp.
+        // à ~30 j. null sans mesure récente en séance → le panneau de coût se replie sur DXCostComp.
         return { ticker: t, price, iv, hv, beta, mcap, sector: v.sector || 'Autre', weight, g: sg(price, iv, duration), spreadPct: live?.spread_pct ?? null };
       });
       // La clé reste `indexSym` : c'est sous ce nom que le reste du module lit
@@ -434,8 +434,9 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
   // 2022-2026, krachs inclus (backtest/NETCOST_REPORT.md). On le rend visible AVANT le trade.
   //
   // Source du spread, par ordre de préférence :
-  //   1. RÉEL du jour — options cotées (base.perTicker[].spreadPct, ~30 j)
-  //   2. Historique — window.DXCostComp (médiane 2022-2026) si le nom n'est pas coté
+  //   1. RÉEL — mesuré en pleine séance depuis moins d'une semaine (base.perTicker[].spreadPct,
+  //      ~30 j) ; jamais une cotation de clôture, 2 à 3 fois plus large
+  //   2. Historique — window.DXCostComp (médiane 2022-2026) sans mesure récente en séance
   //   3. Rien — la jambe est marquée non chiffrable et le total n'est PAS affiché (jamais de
   //      coût sous-estimé : l'utilisateur en tirerait la conclusion inverse de la bonne).
   const costModel = React.useMemo(() => {
@@ -1188,8 +1189,8 @@ function Construction({ listId: listIdParam, onNav, mode, lists, moduleCtx, onMo
 
           {/* Provenance — le coût affiché est-il réel ou historique ? */}
           <div style={{ font: 'var(--type-caption)', color: 'var(--text-dim)', marginTop: 10, lineHeight: 1.5 }}>
-            Spreads : <strong style={{ color: costModel.nLive > 0 ? 'var(--pos-bright)' : 'var(--text-dim)' }}>{costModel.nLive} réel{costModel.nLive > 1 ? 's' : ''} (chaîne d'options du jour)</strong>
-            {costModel.nHist > 0 && <> · {costModel.nHist} estimé{costModel.nHist > 1 ? 's' : ''} sur notre historique 2022-2026 (nom non coté aujourd'hui)</>}.
+            Spreads : <strong style={{ color: costModel.nLive > 0 ? 'var(--pos-bright)' : 'var(--text-dim)' }}>{costModel.nLive} réel{costModel.nLive > 1 ? 's' : ''} (en séance)</strong>
+            {costModel.nHist > 0 && <> · {costModel.nHist} estimé{costModel.nHist > 1 ? 's' : ''} sur notre historique 2022-2026 (pas de mesure récente en séance)</>}.
             {' '}Mesurés à ~30 j puis rapportés à {duration} j par la déformation constatée du spread avec l'échéance.
             {costModel.premiumBurn != null && costModel.premiumBurn > 0 && <> Ce coût représente <strong style={{ color: 'var(--warn-bright)' }}>{Math.round(costModel.premiumBurn * 100)} %</strong> de la prime nette encaissée.</>}
           </div>

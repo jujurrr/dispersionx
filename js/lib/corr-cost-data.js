@@ -6,8 +6,9 @@
      cv = coût round-trip médian en POINTS DE VOL (spread$ / vega), aux tenors [30,60,90] j
      hi = spread relatif p90 au tenor 30 (%) — le coût un mauvais jour
      oi = open interest médian du straddle ATM (tenor 30) ; n = nb d'observations (tenor 30)
-   Sert de REPLI quand le Cboe ne cote pas un nom, et de RÉFÉRENCE pour situer le spread du jour. */
-window.DXCostComp = {
+   Sert de REPLI quand aucun spread n'a été mesuré récemment en séance, et de RÉFÉRENCE pour situer
+   le spread du jour. Lu par le navigateur (window) ET par l'API (globalThis, auto-score.js). */
+(typeof window !== 'undefined' ? window : globalThis).DXCostComp = {
   "A":{sp:[8.61,9.09,8.82],cv:[2.54,2.69,2.56],hi:25.9,oi:544,n:228},
   "AAPL":{sp:[3.28,2.08,1.86],cv:[0.86,0.54,0.49],hi:9.21,oi:4107,n:228},
   "ABBV":{sp:[9.85,4.64,3.74],cv:[2.29,1.15,0.94],hi:27.74,oi:173,n:228},

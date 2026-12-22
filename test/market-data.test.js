@@ -2,7 +2,7 @@
 // terme, IV recalculée depuis les cotations, fraîcheur selon la séance US.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ivAtDte, atmSurface, bundleAt, fillMissingIv, parityForward, isFresh } from '../api/_lib/market-data.js';
+import { ivAtDte, atmSurface, bundleAt, fillMissingIv, parityForward, isFresh, isSessionQuote } from '../api/_lib/market-data.js';
 import { bsStraddle } from '../api/_lib/bs.js';
 
 test('ivAtDte : renvoie l’IV exacte à un point connu', () => {
@@ -29,7 +29,8 @@ test('ivAtDte : au-delà des bornes, se rabat sur l’extrémité', () => {
 
 // Contrat au format de la source : occ('261218', 'C', 150) → « XYZ261218C00150000 ».
 const occ = (exp, type, k) => `XYZ${exp}${type}${String(Math.round(k * 1000)).padStart(8, '0')}`;
-const leg = (exp, type, k, iv, bid, ask, delta) => ({ option: occ(exp, type, k), iv, bid, ask, delta });
+const IN_SESSION = '2026-12-21T19:00:00Z', AT_CLOSE = '2026-12-21T20:59:59Z';   // lundi, 14:00 et 15:59:59 à New York
+const leg = (exp, type, k, iv, bid, ask, delta, t = IN_SESSION) => ({ option: occ(exp, type, k), iv, bid, ask, delta, t });
 
 test('atmSurface : moyenne calls+puts à ±1 %, strike et spread au plus près du spot', () => {
   const [e] = atmSurface(100, [
@@ -42,6 +43,24 @@ test('atmSurface : moyenne calls+puts à ±1 %, strike et spread au plus près d
   assert.equal(e.delta, 0.52);        // grecs du CALL
   assert.equal(e.mid, 2.1);
   assert.equal(e.spreadPct, 9.8);     // (4,3 − 3,9) / 4,1
+  assert.equal(e.spreadOn, '2026-12-21');
+});
+
+test('atmSurface : cotation de clôture → IV gardée, spread écarté (il s’élargit de 2 à 10 fois)', () => {
+  const [e] = atmSurface(100, [leg('270115', 'C', 100, 0.20, 1.5, 3.0, 0.52, AT_CLOSE), leg('270115', 'P', 100, 0.24, 1.4, 2.9, -0.48, AT_CLOSE)]);
+  assert.equal(e.iv, 22);
+  assert.equal(e.spreadPct, null);
+});
+
+test('isSessionQuote : pleine séance seulement (9:45 → 15:55), demi-séances et fériés compris', () => {
+  for (const [t, ok] of [
+    ['2026-12-21T14:44:00Z', false], ['2026-12-21T14:45:00Z', true],    // 9:44 / 9:45 à New York
+    ['2026-12-21T20:54:59Z', true], ['2026-12-21T20:55:00Z', false], [AT_CLOSE, false],
+    ['2026-12-24T17:54:00Z', true], ['2026-12-24T17:55:00Z', false], ['2026-12-24T19:00:00Z', false],   // clôture à 13:00
+    ['2026-12-25T17:00:00Z', false], ['2026-12-19T17:00:00Z', false],   // Noël, samedi
+    ['2026-07-06T13:45:00Z', true], ['2026-07-06T13:44:00Z', false],    // heure d'été
+    [null, false],
+  ]) assert.equal(isSessionQuote(t), ok, String(t));
 });
 
 test('atmSurface : grille espacée → IV interpolée entre les strikes qui encadrent le spot', () => {
@@ -76,6 +95,13 @@ test('bundleAt : une seule surface répond à toutes les durées, DTE recalculé
   assert.equal(b30.underlying, 'SPY');                    // l'indice est lu sur son ETF, et on le dit
   // Deux jours plus tard, la même surface en cache : le DTE a avancé.
   assert.equal(bundleAt('SPX', surface, 30, now + 2 * 86400000).greeks.dte, 28);
+});
+
+test('bundleAt : spread de séance gardé une semaine, puis oublié', () => {
+  const surface = { symbol: 'X', spot: 100, exps: [{ exp: '2027-01-15', k: 100, iv: 20, strikeIv: 20, spreadPct: 4.2, spreadOn: '2026-12-21' }] };
+  const at = (day) => bundleAt('X', surface, 30, Date.parse(day)).greeks;
+  assert.deepEqual([at('2026-12-28T12:00:00Z').spreadPct, at('2026-12-28T12:00:00Z').spreadOn], [4.2, '2026-12-21']);
+  assert.deepEqual([at('2026-12-30T12:00:00Z').spreadPct, at('2026-12-30T12:00:00Z').spreadOn], [null, null]);
 });
 
 test('bundleAt : aucune IV exploitable → null (l’appelant estime et le dit)', () => {
@@ -132,6 +158,13 @@ test('isFresh : marché fermé, rien ne bouge → valable jusqu’à la séance 
   assert.equal(isFresh(t('2026-12-22T12:00:00Z'), t('2026-12-22T14:45:00Z')), false);
   assert.equal(isFresh(t('2026-07-06T21:00:00Z'), t('2026-07-07T13:29:00Z')), true);
   assert.equal(isFresh(t('2026-07-06T21:00:00Z'), t('2026-07-07T13:31:00Z')), false);
+});
+
+test('isFresh : jour férié et demi-séance → valable jusqu’à la vraie séance suivante', () => {
+  const at = Date.parse('2026-12-24T19:00:00Z');                                  // jeudi 14:00 : fermé depuis 13:00
+  assert.equal(isFresh(at, Date.parse('2026-12-25T16:00:00Z')), true);            // Noël
+  assert.equal(isFresh(at, Date.parse('2026-12-28T14:29:00Z')), true);            // lundi 9:29
+  assert.equal(isFresh(at, Date.parse('2026-12-28T14:31:00Z')), false);
 });
 
 test('isFresh : en séance, valable 15 min (ou la durée exigée)', () => {

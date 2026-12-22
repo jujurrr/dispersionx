@@ -114,7 +114,7 @@ export default async (req) => {
         // cotées. C'est le coût d'exécution du trade — le facteur que toute la recherche
         // désigne comme décisif (backtest/NETCOST_REPORT.md) — donc Construction en a besoin
         // par jambe. `spread` juste au-dessus est IV−HV : un autre concept, ne pas confondre.
-        // null si le nom n'est pas coté → l'appelant se replie sur la table historique.
+        // null sans mesure récente en séance → l'appelant se replie sur la table historique.
         spread_pct: ivReal?.greeks?.spreadPct ?? null,
       };
     });

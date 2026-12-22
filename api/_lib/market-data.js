@@ -16,7 +16,14 @@
 // seule clé), rechargées en continu (~3,3/s), alors qu'une visite score ~520 titres US.
 // Donc : une requête par titre, résumée en une surface ATM compacte valable pour TOUTES
 // les durées, partagée via Supabase, et jamais re-téléchargée marché fermé.
+//
+// SPREADS — seules comptent les fourchettes cotées en pleine séance. À la clôture elles
+// s'élargissent (×2,3 en médiane face à notre historique, jusqu'à ×10, le 21/12/2026) et
+// faussaient le classement. Marché fermé, on garde donc la dernière mesure de séance
+// (~une semaine) ; à défaut `null`, et l'appelant prend la médiane 2022-2026 du titre
+// (js/lib/corr-cost-data.js).
 
+import '../../js/lib/market-hours.js';   // → globalThis.DXMarket : horaires, fériés, clôtures anticipées
 import { kvCacheRead, kvCacheSet } from './iv-cache.js';
 import { proxyEtf } from './proxy-scale.js';
 import { bsStraddle } from './bs.js';
@@ -26,8 +33,9 @@ const DAY_MS = 86400000;
 const TTL_MS = 15 * 60 * 1000;         // fraîcheur visée en séance (= le différé de la source)
 const STALE_MAX_MS = 4 * DAY_MS;       // source en panne : âge max d'une IV réelle resservie
 const DEAD_MS = 5 * DAY_MS;            // aucune cotation depuis : titre radié (plus long pont boursier : 4 j)
+const SPREAD_MAX_MS = 8 * DAY_MS;      // un spread mesuré en séance reste valable ~une semaine
 const MAX_DTE = 200;                   // horizon des échéances téléchargées (jours)
-export const SURFACE_V = 2;            // à incrémenter si le calcul des surfaces change → cache recalculé
+export const SURFACE_V = 3;            // à incrémenter si le calcul des surfaces change → cache recalculé
 
 // ── Résilience réseau : réessais + backoff, cache mémoire, déduplication ─────
 // On réessaie les erreurs transitoires (429, 5xx, timeouts) avec un délai, on coalesce
@@ -170,7 +178,7 @@ async function fetchChain(sym, spot) {
     for (const [option, s] of Object.entries(j.snapshots || {})) {
       if (option.slice(0, -15) !== root) continue;
       const q = s.latestQuote || {};
-      options.push({ option, iv: s.impliedVolatility ?? null, bid: q.bp, ask: q.ap, ...s.greeks });
+      options.push({ option, iv: s.impliedVolatility ?? null, bid: q.bp, ask: q.ap, t: q.t, ...s.greeks });
       if (q.t && (!asof || q.t > asof)) asof = q.t;
     }
     if (!j.next_page_token) break;
@@ -178,6 +186,34 @@ async function fetchChain(sym, spot) {
   }
   if (asof && Date.now() - Date.parse(asof) > DEAD_MS) return { asof, options: [] };   // titre radié
   return { asof, options };
+}
+
+// ── Horloge de la séance US (heure de New York, source unique : market-hours.js) ──
+const { EXCHANGES, exchangeLocal } = globalThis.DXMarket;
+const NYSE = EXCHANGES.find(e => e.key === 'nyse');
+const [OPEN, CLOSE] = NYSE.sessions[0];                       // 9:30 et 16:00, en minutes
+const closeOf = (date) => NYSE.earlyCloses[date] || CLOSE;    // 13:00 certaines veilles de fête
+const nextDay = (date) => new Date(Date.parse(date) + DAY_MS).toISOString().slice(0, 10);
+const isTradingDay = (date) => { const wd = new Date(date).getUTCDay(); return wd > 0 && wd < 6 && !NYSE.holidays.includes(date); };
+
+// Cotation prise en pleine séance ? Hors du premier quart d'heure et des 5 dernières
+// minutes, où les teneurs de marché élargissent leurs fourchettes.
+export function isSessionQuote(t) {
+  if (!t) return false;
+  const { date, mins } = exchangeLocal(NYSE.tz, new Date(t));
+  return isTradingDay(date) && mins >= OPEN + 15 && mins < closeOf(date) - 5;
+}
+
+// Donnée relevée à `at` encore valable ? Oui si elle a moins de `ttlMs`, ou si aucune séance
+// US n'a eu lieu depuis : inutile de re-télécharger des cotations qui n'ont pas pu bouger.
+export function isFresh(at, now = Date.now(), ttlMs = TTL_MS) {
+  if (now - at < ttlMs) return true;
+  const a = exchangeLocal(NYSE.tz, new Date(at)), n = exchangeLocal(NYSE.tz, new Date(now));
+  let day = a.date;
+  const settled = a.mins >= closeOf(day) + 30;                // options sur ETF jusqu'à 16:15 + 15 min de différé
+  if (isTradingDay(day) && a.mins >= OPEN && !settled) return false;     // relevée en séance
+  if (!isTradingDay(day) || settled) do day = nextDay(day); while (!isTradingDay(day));
+  return n.date < day || (n.date === day && n.mins < OPEN);   // avant la séance suivante
 }
 
 // ── Maths d'options (fonctions pures, testables sans réseau) ─────────────────
@@ -249,8 +285,10 @@ export function fillMissingIv(options, now = Date.now()) {
 //   iv        IV ATM en % : moyenne calls+puts des strikes à ±1 % du spot, élargie à
 //             ±2,5 % si la grille est espacée, sinon interpolée entre les deux strikes
 //             qui encadrent le spot, sinon lue au seul strike coté s'il est à ±5 % ;
-//   k         strike ATM (listé, coté si possible) ; strikeIv, grecs, mid du call et
-//             spread bid/ask du straddle (% du mid) sont mesurés à CE strike.
+//   k         strike ATM (listé, coté si possible) ; strikeIv, grecs et mid du call sont
+//             mesurés à CE strike ;
+//   spreadPct fourchette bid/ask du straddle à ce strike, en % du mid, et sa date
+//             `spreadOn` — null si la dernière cotation n'a pas été prise en pleine séance.
 export function atmSurface(spot, options) {
   const out = [];
   for (const [exp, strikes] of byExpiry(options)) {
@@ -270,7 +308,7 @@ export function atmSurface(spot, options) {
     const atm = rated[0] || rows[0];
     const ref = (atm.C?.iv > 0 ? atm.C : atm.P) || {};
     // Spread du straddle ATM : proxy DIRECT de la liquidité de ce qu'on trade réellement.
-    const quoted = [atm.C, atm.P].filter(o => midOf(o) != null);
+    const quoted = [atm.C, atm.P].filter(o => midOf(o) != null && isSessionQuote(o.t));
     const bid = quoted.reduce((s, o) => s + o.bid, 0), ask = quoted.reduce((s, o) => s + o.ask, 0);
     out.push({
       exp, k: atm.k, iv: iv != null ? num(iv * 100, 1) : null,
@@ -278,6 +316,7 @@ export function atmSurface(spot, options) {
       delta: num(ref.delta), gamma: num(ref.gamma, 5), vega: num(ref.vega), theta: num(ref.theta),
       mid: num(midOf(ref), 2),
       spreadPct: quoted.length ? num((ask - bid) / ((ask + bid) / 2) * 100, 1) : null,
+      spreadOn: quoted.length ? quoted[0].t.slice(0, 10) : null,
     });
   }
   return out.sort((a, b) => (a.exp < b.exp ? -1 : 1));
@@ -305,41 +344,29 @@ export function bundleAt(symbol, surface, dte, now = Date.now()) {
   if (iv == null) return null;
   let g = null;   // échéance cotée la plus proche de la durée demandée
   for (const e of exps) if (e.strikeIv != null && e.dte >= 1 && (!g || Math.abs(e.dte - dte) < Math.abs(g.dte - dte))) g = e;
+  const spreadOk = g?.spreadPct != null && now - Date.parse(g.spreadOn) < SPREAD_MAX_MS;
   return {
     symbol, underlying: surface.symbol, spot: surface.spot, dte, iv, iv30: ivAtDte(term, 30), term,
     greeks: g && {
       strike: g.k, expiry: g.exp, dte: g.dte, iv: g.strikeIv,
-      delta: g.delta, gamma: g.gamma, vega: g.vega, theta: g.theta, mid: g.mid, spreadPct: g.spreadPct,
+      delta: g.delta, gamma: g.gamma, vega: g.vega, theta: g.theta, mid: g.mid,
+      spreadPct: spreadOk ? g.spreadPct : null, spreadOn: spreadOk ? g.spreadOn : null,
     },
     asof: surface.asof, stale: !!surface.stale, source: 'alpaca',
   };
 }
 
-// ── Fraîcheur : inutile de re-télécharger des cotations qui n'ont pas pu bouger ──
-const NY = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York', hourCycle: 'h23',
-  year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric',
-});
-// Heure murale de New York en minutes depuis l'epoch (heure d'été gérée par Intl).
-function nyMinutes(ts) {
-  const p = Object.fromEntries(NY.formatToParts(ts).map(x => [x.type, Number(x.value)]));
-  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) / 60000;
-}
-const OPEN = 9 * 60 + 30, CLOSE = 16 * 60 + 30;   // séance US ; 16:15 (options sur ETF) + 15 min de différé
-
-// Donnée relevée à `at` encore valable ? Oui si elle a moins de `ttlMs`, ou si aucune
-// séance US n'a eu lieu depuis. (Jours fériés non gérés : au pire, des appels inutiles.)
-export function isFresh(at, now = Date.now(), ttlMs = TTL_MS) {
-  if (now - at < ttlMs) return true;
-  const a = nyMinutes(at), minute = a % 1440;
-  const isWeekday = (d) => (d + 4) % 7 >= 1 && (d + 4) % 7 <= 5;   // jour 0 de l'epoch = jeudi
-  let day = Math.floor(a / 1440);
-  if (isWeekday(day) && minute >= OPEN && minute < CLOSE) return false;   // relevée en séance
-  if (!isWeekday(day) || minute >= CLOSE) do day++; while (!isWeekday(day));
-  return nyMinutes(now) < day * 1440 + OPEN;                              // avant la séance suivante
-}
-
 // ── Pipeline IV ──────────────────────────────────────────────────────────────
+
+// Reprend, échéance par échéance, les spreads de séance que les nouvelles cotations ne
+// donnent pas (marché fermé). bundleAt écarte ceux devenus trop vieux.
+function keepSessionSpreads(surface, previous) {
+  const old = new Map(previous.exps.map(e => [e.exp, e]));
+  for (const e of surface.exps) {
+    const o = old.get(e.exp);
+    if (e.spreadPct == null && o) { e.spreadPct = o.spreadPct; e.spreadOn = o.spreadOn; }
+  }
+}
 
 async function loadSurface(sym, hint) {
   let spot = hint || await spotOf(sym);
@@ -371,7 +398,11 @@ export async function fetchSurface(symbol, { spot = null, ttlMs = TTL_MS } = {})
     const hit = cached?.payload.v === SURFACE_V ? cached : null;
     if (hit && isFresh(hit.at, Date.now(), ttlMs)) return hit.payload;
     const live = await loadSurface(sym, spot);
-    if (live) { await kvCacheSet(`ATM:${sym}`, live); return live; }
+    if (live) {
+      if (hit) keepSessionSpreads(live, hit.payload);
+      await kvCacheSet(`ATM:${sym}`, live);
+      return live;
+    }
     if (!hit || Date.now() - hit.at > STALE_MAX_MS) return null;
     logEvent('stale', { symbol: sym, asof: hit.payload.asof });
     return { ...hit.payload, stale: true };
