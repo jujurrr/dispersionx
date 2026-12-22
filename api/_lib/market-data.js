@@ -25,7 +25,9 @@ const ALPACA_URL = 'https://data.alpaca.markets';
 const DAY_MS = 86400000;
 const TTL_MS = 15 * 60 * 1000;         // fraîcheur visée en séance (= le différé de la source)
 const STALE_MAX_MS = 4 * DAY_MS;       // source en panne : âge max d'une IV réelle resservie
+const DEAD_MS = 5 * DAY_MS;            // aucune cotation depuis : titre radié (plus long pont boursier : 4 j)
 const MAX_DTE = 200;                   // horizon des échéances téléchargées (jours)
+export const SURFACE_V = 2;            // à incrémenter si le calcul des surfaces change → cache recalculé
 
 // ── Résilience réseau : réessais + backoff, cache mémoire, déduplication ─────
 // On réessaie les erreurs transitoires (429, 5xx, timeouts) avec un délai, on coalesce
@@ -147,8 +149,13 @@ function spotOf(sym) {
 // Contrats autour du spot, toutes échéances jusqu'à MAX_DTE → { asof, options }. La bande
 // de strikes s'élargit pour les titres bon marché, dont la grille est plus espacée en %.
 // null = source injoignable (≠ `options: []` = titre sans options).
+//
+// Seule la série STANDARD compte. Après une fusion ou une scission, la source renvoie aussi
+// les séries ajustées (SWKS1, CVX1, SPGI1… : 10 titres sur 130 examinés), aux mêmes strikes et
+// échéances mais livrant autre chose que l'action : les mélanger donnait une IV de 350 % à SWKS.
 async function fetchChain(sym, spot) {
-  const band = spot < 100 ? 0.12 : spot < 250 ? 0.06 : 0.04;
+  const root = sym.replace('.', '');       // BRK.B → BRKB260116C00500000
+  const band = spot < 100 ? 0.15 : spot < 250 ? 0.06 : 0.04;
   const day = (n) => new Date(Date.now() + n * DAY_MS).toISOString().slice(0, 10);
   const params = {
     feed: 'indicative', limit: '1000',
@@ -161,6 +168,7 @@ async function fetchChain(sym, spot) {
     const j = await alpacaJson(`/v1beta1/options/snapshots/${sym}`, params);
     if (!j) return null;
     for (const [option, s] of Object.entries(j.snapshots || {})) {
+      if (option.slice(0, -15) !== root) continue;
       const q = s.latestQuote || {};
       options.push({ option, iv: s.impliedVolatility ?? null, bid: q.bp, ask: q.ap, ...s.greeks });
       if (q.t && (!asof || q.t > asof)) asof = q.t;
@@ -168,6 +176,7 @@ async function fetchChain(sym, spot) {
     if (!j.next_page_token) break;
     params.page_token = j.next_page_token;
   }
+  if (asof && Date.now() - Date.parse(asof) > DEAD_MS) return { asof, options: [] };   // titre radié
   return { asof, options };
 }
 
@@ -239,7 +248,7 @@ export function fillMissingIv(options, now = Date.now()) {
 // (~3 Ko au lieu de ~500 Ko par titre), et elle répond à n'importe quelle durée.
 //   iv        IV ATM en % : moyenne calls+puts des strikes à ±1 % du spot, élargie à
 //             ±2,5 % si la grille est espacée, sinon interpolée entre les deux strikes
-//             qui encadrent le spot ;
+//             qui encadrent le spot, sinon lue au seul strike coté s'il est à ±5 % ;
 //   k         strike ATM (listé, coté si possible) ; strikeIv, grecs, mid du call et
 //             spread bid/ask du straddle (% du mid) sont mesurés à CE strike.
 export function atmSurface(spot, options) {
@@ -256,6 +265,7 @@ export function atmSurface(spot, options) {
     if (iv == null) {
       const lo = rated.find(r => r.k <= spot), hi = rated.find(r => r.k > spot);
       if (lo && hi) iv = mean(lo.ivs) + (mean(hi.ivs) - mean(lo.ivs)) * (spot - lo.k) / (hi.k - lo.k);
+      else if (rated[0]?.dist <= 0.05) iv = mean(rated[0].ivs);
     }
     const atm = rated[0] || rows[0];
     const ref = (atm.C?.iv > 0 ? atm.C : atm.P) || {};
@@ -345,7 +355,7 @@ async function loadSurface(sym, hint) {
   }
   if (!chain) return null;
   fillMissingIv(chain.options);
-  return { symbol: sym, spot, asof: chain.asof, exps: atmSurface(spot, chain.options) };
+  return { v: SURFACE_V, symbol: sym, spot, asof: chain.asof, exps: atmSurface(spot, chain.options) };
 }
 
 // Surface ATM d'un titre ou d'un indice (→ son ETF) : cache partagé si encore valable,
@@ -357,7 +367,8 @@ export async function fetchSurface(symbol, { spot = null, ttlMs = TTL_MS } = {})
   const sym = proxyEtf(symbol);
   if (!US_TICKER.test(sym)) return null;
   return _cache(`surface:${sym}`, 60000, async () => {
-    const hit = await kvCacheRead(`ATM:${sym}`);
+    const cached = await kvCacheRead(`ATM:${sym}`);
+    const hit = cached?.payload.v === SURFACE_V ? cached : null;
     if (hit && isFresh(hit.at, Date.now(), ttlMs)) return hit.payload;
     const live = await loadSurface(sym, spot);
     if (live) { await kvCacheSet(`ATM:${sym}`, live); return live; }
@@ -383,7 +394,11 @@ async function fetchYahooCloses(symbol, range = '1y', timeoutMs = 8000) {
     `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(YAHOO_INDEX[symbol] || symbol)}?interval=1d&range=${range}`,
     timeoutMs
   );
-  const closes = j?.chart?.result?.[0]?.indicators?.quote?.[0]?.close || [];
+  const res = j?.chart?.result?.[0];
+  const closes = res?.indicators?.quote?.[0]?.close || [];
+  // Le soir, Yahoo laisse la dernière séance vide (constaté sur 100 titres sur 100) alors que
+  // son cours est dans `meta`. Sans lui, le « dernier cours » du site serait celui de la veille.
+  if (closes.length && closes.at(-1) == null) closes[closes.length - 1] = res.meta?.regularMarketPrice;
   const valid = closes.filter(c => c != null && isFinite(c) && c > 0);
   if (valid.length >= 10) return valid;
   // Actions de classe US : « BRK.B » s'écrit « BRK-B » chez Yahoo. Une seule

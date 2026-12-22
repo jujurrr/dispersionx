@@ -166,6 +166,7 @@ export default async (req) => {
   // modules de stratégie. Ne pilote PLUS le prix d'indice affiché.
   const live = await livePromise;
   if (live && live.price) snap.etf_price = Number(live.price.toFixed(2));
+  else if (ivReal?.spot) snap.etf_price = ivReal.spot;   // sinon celui des barres, parfois de la veille
 
   // ── PRIX + VARIATIONS de l'INDICE : niveau RÉEL (Yahoo ^ticker), pas l'ETF ×
   //    échelle (qui dérive, et fausse CAC/DAX via l'EUR/USD des ETF en USD). ──

@@ -51,9 +51,9 @@ test('atmSurface : grille espacée → IV interpolée entre les strikes qui enca
   assert.equal(e.k, 20);
 });
 
-test('atmSurface : un seul côté coté loin du spot → pas d’IV inventée', () => {
-  const [e] = atmSurface(22, [leg('270115', 'C', 20, 0.30, 2, 2.2)]);
-  assert.equal(e.iv, null);
+test('atmSurface : un seul strike coté → retenu à ±5 % du spot, sinon pas d’IV inventée', () => {
+  assert.equal(atmSurface(7.76, [leg('270115', 'C', 7.5, 0.40, 0.4, 0.5), leg('270115', 'P', 7.5, 0.35, 0.1, 0.2)])[0].iv, 37.5);
+  assert.equal(atmSurface(22, [leg('270115', 'C', 20, 0.30, 2, 2.2)])[0].iv, null);
 });
 
 test('atmSurface : échéances triées ; contrat sans IV ni cotation → échéance listée, rien de chiffré', () => {

@@ -11,13 +11,14 @@ process.env.ALPACA_API_KEY_ID = 'id';
 process.env.ALPACA_API_SECRET_KEY = 'secret';
 process.env.SUPABASE_URL = 'https://supabase.test';
 process.env.SUPABASE_SERVICE_KEY = 'service';
-const { ivBundle, fetchClosesSmart } = await import('../api/_lib/market-data.js');
+const { ivBundle, fetchClosesSmart, SURFACE_V } = await import('../api/_lib/market-data.js');
 
 const DAY = 86400000, SPOT = 100, SIGMA = 0.2;
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 
 // Chaîne d'options de vol constante : 2 échéances, strikes de 60 à 140 tous les 2,5.
-function chain(sym, from, to, withIv) {
+// `adjusted` : ajoute la série ajustée SYM1, mêmes strikes/échéances mais prix absurdes.
+function chain(sym, from, to, { withIv, adjusted, quotedAt }) {
   const snapshots = {};
   for (const days of [20, 48]) {
     const exp = new Date(Date.now() + days * DAY).toISOString().slice(0, 10);
@@ -25,18 +26,22 @@ function chain(sym, from, to, withIv) {
     for (let k = 60; k <= 140; k += 2.5) {
       if (k < from || k > to) continue;
       const c = (bsStraddle(SPOT, k, SIGMA, T).value + SPOT - k) / 2, p = c - (SPOT - k);
-      for (const [type, px] of [['C', c], ['P', p]])
-        snapshots[`${sym.replace('.', '')}${exp.slice(2).replace(/-/g, '')}${type}${String(k * 1000).padStart(8, '0')}`] = {
-          latestQuote: { bp: px * 0.99, ap: px * 1.01, t: '2026-12-21T20:59:59Z' },
+      for (const [type, px] of [['C', c], ['P', p]]) {
+        const contract = `${exp.slice(2).replace(/-/g, '')}${type}${String(k * 1000).padStart(8, '0')}`;
+        snapshots[sym.replace('.', '') + contract] = {
+          latestQuote: { bp: px * 0.99, ap: px * 1.01, t: quotedAt },
           ...(withIv ? { impliedVolatility: SIGMA, greeks: { delta: type === 'C' ? 0.5 : -0.5, gamma: 0.05, vega: 0.1, theta: -0.05 } } : {}),
         };
+        if (adjusted) snapshots[`${sym}1${contract}`] = { latestQuote: { bp: 26.2, ap: 29.7, t: quotedAt }, impliedVolatility: 3.51 };
+      }
     }
   }
   return { snapshots, next_page_token: null };
 }
 
 // Installe le faux réseau et renvoie le journal des appels ({ host, path, params }).
-function network({ down = false, yahooDown = false, withIv = true, first429 = false, cache = new Map() } = {}) {
+function network({ down = false, yahooDown = false, withIv = true, first429 = false, adjusted = false, quotedDaysAgo = 0, cache = new Map() } = {}) {
+  const quotedAt = new Date(Date.now() - quotedDaysAgo * DAY).toISOString();
   const calls = [];
   let refused = false;
   globalThis.fetch = async (url, opts = {}) => {
@@ -48,13 +53,14 @@ function network({ down = false, yahooDown = false, withIv = true, first429 = fa
     }
     calls.push({ host: u.host, path: u.pathname, params: p });
     if (u.host.includes('yahoo')) return yahooDown ? json({}, 404)
-      : json({ chart: { result: [{ indicators: { quote: [{ close: Array.from({ length: 250 }, (_, i) => 90 + i / 25) }] } }] } });
+      // Comme le vrai Yahoo le soir : dernière séance vide, son cours seulement dans `meta`.
+      : json({ chart: { result: [{ meta: { regularMarketPrice: 123 }, indicators: { quote: [{ close: [...Array.from({ length: 249 }, (_, i) => 90 + i / 25), null] }] } }] } });
     if (u.host !== 'data.alpaca.markets') throw new Error('hôte inattendu : ' + u.host);
     if (down) return json({}, 403);
     if (first429 && !refused) { refused = true; return json({}, 429); }
     if (u.pathname === '/v2/stocks/snapshots') return json(Object.fromEntries(p.get('symbols').split(',').map(s => [s, { dailyBar: { c: SPOT } }])));
     if (u.pathname.endsWith('/bars')) return json({ bars: Array.from({ length: 60 }, () => ({ c: SPOT })) });
-    return json(chain(decodeURIComponent(u.pathname.split('/').pop()), Number(p.get('strike_price_gte')), Number(p.get('strike_price_lte')), withIv));
+    return json(chain(decodeURIComponent(u.pathname.split('/').pop()), Number(p.get('strike_price_gte')), Number(p.get('strike_price_lte')), { withIv, adjusted, quotedAt }));
   };
   return { calls, cache };
 }
@@ -103,6 +109,24 @@ test('cours fourni périmé (gap, split) → détecté par la parité, repris av
   assert.equal(b.iv, 20);
 });
 
+test('séries ajustées après une fusion (SWKS1…) → ignorées, seule la série standard compte', async () => {
+  network({ adjusted: true });
+  const b = await ivBundle('CCD');
+  assert.equal(b.iv, 20);
+  assert.ok(b.greeks.spreadPct < 3, `spread=${b.greeks.spreadPct}`);
+});
+
+test('titre radié (dernière cotation il y a plus de 5 j) → aucune IV, jamais présentée comme du jour', async () => {
+  network({ quotedDaysAgo: 80 });
+  assert.equal(await ivBundle('CCE'), null);
+});
+
+test('surface calculée par une version antérieure → recalculée, même si le marché est fermé', async () => {
+  const old = { symbol: 'CCF', spot: 50, exps: [{ exp: '2030-01-18', k: 50, iv: 146, strikeIv: 146 }] };
+  network({ cache: new Map([['ATM:CCF', { payload: old, fetched_at: new Date().toISOString() }]]) });
+  assert.equal((await ivBundle('CCF')).iv, 20);
+});
+
 test('source sans IV (BRK.B) → IV recalculée depuis les cotations', async () => {
   network({ withIv: false });
   const b = await ivBundle('DDD.B', 30, { spot: SPOT });
@@ -117,7 +141,7 @@ test('quota atteint (429) → on patiente et on réessaie', async () => {
 });
 
 test('source en panne → dernière VRAIE IV (≤ 4 j), marquée `stale` ; au-delà → null', async () => {
-  const payload = { symbol: 'X', spot: 50, asof: '2026-12-18T20:59:59Z', exps: [{ exp: new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10), k: 50, iv: 33, strikeIv: 33 }] };
+  const payload = { v: SURFACE_V, symbol: 'X', spot: 50, asof: '2026-12-18T20:59:59Z', exps: [{ exp: new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10), k: 50, iv: 33, strikeIv: 33 }] };
   // 3,5 j : toujours au moins une séance US entre-temps, donc jamais « encore fraîche ».
   const row = (days) => ({ payload, fetched_at: new Date(Date.now() - days * DAY).toISOString() });
   network({ down: true, cache: new Map([['ATM:FFF', row(3.5)], ['ATM:GGG', row(5)]]) });
@@ -135,6 +159,13 @@ test('clôtures : Yahoo d’abord (préserve le quota d’options), Alpaca en se
   ({ calls } = network({ yahooDown: true }));
   assert.equal((await fetchClosesSmart('JJJ', 100)).length, 60);
   assert.ok(calls.some(c => c.path === '/v2/stocks/JJJ/bars'));
+});
+
+test('clôtures : dernière séance laissée vide par Yahoo → complétée, jamais le cours de la veille', async () => {
+  network();
+  const closes = await fetchClosesSmart('KKK', 100);
+  assert.equal(closes.at(-1), 123);
+  assert.equal(closes.length, 100);
 });
 
 test('clôtures d’un indice : le vrai indice (^GSPC), pas son ETF', async () => {
